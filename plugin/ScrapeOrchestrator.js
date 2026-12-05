@@ -1491,14 +1491,6 @@
                     onClick: () => setIndex(index + 1) }, "Next"),
                   h("button", { type: "button", style: pageButton,
                     onClick: () => mark("skipped") }, "Skip"),
-                  h("button", {
-                    type: "button", style: pageButton,
-                    disabled: Boolean(currentDeepenJob) || !current,
-                    onClick: digDeeper,
-                  }, currentDeepenJob
-                    ? (currentDeepenJob.status === "applying"
-                        ? "Digging…" : "Dig queued")
-                    : "Dig deeper"),
                   h("span", { style: S.muted }, `${index + 1} / ${pending.length}`),
                   h("span", { style: S.muted }, item.file || item.title || `scene ${item.id}`)),
                 current && preview
@@ -1640,7 +1632,15 @@
                                 onChange: (e) => setMarkOrganized(e.target.checked),
                               }),
                               "Mark scene organized after apply"),
-                            h("div", { style: { display: "flex", gap: "8px" } },
+                            h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+                              h("button", {
+                                type: "button", style: pageButton,
+                                disabled: Boolean(currentDeepenJob) || !current,
+                                onClick: digDeeper,
+                              }, currentDeepenJob
+                                ? (currentDeepenJob.status === "applying"
+                                    ? "Digging…" : "Dig queued")
+                                : "Dig deeper"),
                               h("button", { type: "button", style: pageButton,
                                 onClick: () => mark("skipped") }, "Skip this"),
                               h("button", { type: "button", style:
