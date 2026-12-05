@@ -387,6 +387,17 @@
       setRows(fieldRows(preview.scene || {}, candidate));
     }, [candidate && candidate.scraper, preview]);
 
+    React.useEffect(() => {
+      const handler = (ev) => {
+        const id = ev && ev.detail && ev.detail.sceneId;
+        if (String(id) === String(sceneId)) load();
+      };
+      window.addEventListener("scrape-orchestrator:open-preview", handler);
+      return () => {
+        window.removeEventListener("scrape-orchestrator:open-preview", handler);
+      };
+    }, [sceneId]);
+
     const load = async () => {
       setOpen(true);
       setLoading(true);
@@ -415,7 +426,6 @@
         return;
       }
       const fields = rows.filter((row) => row.checked).map((row) => row.key);
-      if (coverChoice === "scraper") fields.push("cover");
       if (!fields.length && !markOrganized) {
         setError("Tick at least one field, or Mark scene organized, to apply.");
         return;
@@ -431,9 +441,6 @@
           url: candidate.source_url || preview.source_url,
           fields,
           organized: markOrganized,
-          excluded_performers: excludedPerformers,
-          excluded_tags: excludedTags,
-          exclude_studio: excludeStudio,
         });
         setOpen(false);
         window.location.reload();
@@ -449,29 +456,9 @@
       setError("");
     };
 
-    const panelButton = {
-      display: "inline-flex", alignItems: "center",
-      width: "auto", maxWidth: "max-content", alignSelf: "flex-start",
-      padding: "6px 10px", borderRadius: "8px",
-      border: `1px solid ${COLORS.line}`, background: COLORS.panel,
-      color: COLORS.text, font: "12px/1.2 system-ui, sans-serif",
-      cursor: "pointer", whiteSpace: "nowrap",
-    };
-    const button = h("button", {
-      type: "button",
-      style: panelButton,
-      onClick: load,
-      title: "Preview metadata from prioritised scrapers before applying",
-    }, "Scrape preview");
-    const buttonRow = h("div", {
-      style: { display: "flex", justifyContent: "flex-end", margin: "12px 0" },
-    }, button);
+    if (!open) return null;
 
-    if (!open) return buttonRow;
-
-    return h(React.Fragment, null,
-      buttonRow,
-      h("div", { style: S.overlay, onMouseDown: (e) => {
+    return h("div", { style: S.overlay, onMouseDown: (e) => {
         if (e.target === e.currentTarget) close();
       } },
         h("div", { style: S.modal, onMouseDown: (e) => e.stopPropagation() },
@@ -517,12 +504,6 @@
                     }, `Weak match — score ${Number(candidate.score || 0).toFixed(3)}`
                       + ` is below ${candidate.required_score || "the"} threshold.`
                       + " Verify before applying."),
-                    candidate.weak && h("div", {
-                      style: { color: COLORS.error, fontWeight: 600,
-                        marginBottom: "10px" },
-                    }, `Weak match — score ${Number(candidate.score || 0).toFixed(3)}`
-                      + ` is below ${candidate.required_score || "the"} threshold.`
-                      + " Verify before applying."),
                     h(DiffTable, { rows, setRows }),
                     h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
                       h("label", { style: { display: "flex", gap: "6px", alignItems: "center", ...S.muted } },
@@ -545,7 +526,6 @@
             ),
           ),
         ),
-      ),
     );
   }
 
@@ -2184,6 +2164,36 @@
   }
   ensureNavEntry();
 
+  // Add "Scrape preview" to the scene page operation menu (hamburger).
+  function ensureSceneOperationMenu() {
+    if (!/^\/scenes\/\d+/.test(window.location.pathname)) return;
+    const toggle = document.querySelector("#operation-menu");
+    if (!toggle) return;
+    const container = toggle.closest(".dropdown") || toggle.parentElement;
+    if (!container) return;
+    const menu = container.querySelector(".dropdown-menu");
+    if (!menu || menu.querySelector(".scrape-orchestrator-scene-preview")) {
+      return;
+    }
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "dropdown-item bg-secondary text-white "
+      + "scrape-orchestrator-scene-preview";
+    item.textContent = "Scrape preview";
+    item.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const match = window.location.pathname.match(/^\/scenes\/(\d+)/);
+      if (!match) return;
+      container.classList.remove("show");
+      menu.classList.remove("show");
+      toggle.setAttribute("aria-expanded", "false");
+      window.dispatchEvent(new CustomEvent(
+        "scrape-orchestrator:open-preview",
+        { detail: { sceneId: match[1] } }));
+    });
+    menu.appendChild(item);
+  }
+
   // Put an entry in the Scenes list toolbar, beside Scene Toolkit's entry.
   function ensureToolbarEntry() {
     if (!/^\/scenes\/?$/.test(window.location.pathname)) return;
@@ -2216,8 +2226,16 @@
   }
   ensureToolbarEntry();
   ensureNavEntry();
-  setInterval(() => { ensureNavEntry(); ensureToolbarEntry(); }, 1000);
+  ensureSceneOperationMenu();
+  setInterval(() => {
+    ensureNavEntry();
+    ensureToolbarEntry();
+    ensureSceneOperationMenu();
+  }, 1000);
   if (api.Event && typeof api.Event.addEventListener === "function") {
-    api.Event.addEventListener("stash:location", ensureToolbarEntry);
+    api.Event.addEventListener("stash:location", () => {
+      ensureToolbarEntry();
+      ensureSceneOperationMenu();
+    });
   }
 })();
