@@ -968,24 +968,29 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     pending = []
     for scene_id in state.get("order") or []:
         item = (state.get("items") or {}).get(scene_id)
-        if (not item or str(scene_id) in skipped
-                or str(scene_id) in applied):
+        if not item:
             continue
-        if item.get("status") not in ("pending", "error", "no_match"):
-            continue
+        status = item.get("status") or "unknown"
+        if str(scene_id) in applied:
+            status = "applied"
+        elif str(scene_id) in skipped:
+            status = "ignored"
         pending.append({
             "id": scene_id,
             "title": item.get("title") or "",
             "file": item.get("file") or "",
-            "status": item.get("status"),
+            "status": status,
             "best_scraper": item.get("best_scraper"),
             "score": item.get("score"),
             "error": item.get("error") or "",
         })
     counts: Dict[str, int] = {}
     for scene_id, item in (state.get("items") or {}).items():
-        status = ("applied" if str(scene_id) in applied
-                  else item.get("status") or "unknown")
+        status = item.get("status") or "unknown"
+        if str(scene_id) in applied:
+            status = "applied"
+        elif str(scene_id) in skipped:
+            status = "ignored"
         counts[status] = counts.get(status, 0) + 1
     return {
         "status": state.get("status"),

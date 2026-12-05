@@ -949,10 +949,14 @@
     }, [state && state.status]);
 
     const pending = (state && state.items) || [];
-    const visibleItems = pending.filter((entry) => !applyJobs.some((job) =>
-      job.type === "apply"
-      && String(job.sceneId) === String(entry.id)
-      && (job.status === "queued" || job.status === "applying")));
+    const completedItems = pending.filter((entry) =>
+      entry.status === "applied" || entry.status === "ignored");
+    const visibleItems = pending.filter((entry) =>
+      entry.status !== "applied" && entry.status !== "ignored"
+      && !applyJobs.some((job) =>
+        job.type === "apply"
+        && String(job.sceneId) === String(entry.id)
+        && (job.status === "queued" || job.status === "applying")));
     const item = visibleItems[index] || null;
     const itemApplied = Boolean(item && item.status === "applied");
     const currentJob = item && applyJobs.find((job) =>
@@ -1133,6 +1137,26 @@
     const ignoreItem = () => {
       if (!item) return;
       mark("ignored");
+    };
+
+    const restoreCompleted = async (sceneId) => {
+      try {
+        await runOperation({
+          mode: "review_mark", scene_id: sceneId, status: "pending",
+        });
+        const latest = await refresh();
+        const items = (latest && latest.items) || [];
+        const reviewable = items.filter((entry) =>
+          entry.status !== "applied" && entry.status !== "ignored");
+        const pos = reviewable.findIndex(
+          (entry) => String(entry.id) === String(sceneId));
+        if (pos >= 0) {
+          viewedIdRef.current = String(sceneId);
+          setIndex(pos);
+        }
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
     };
 
     const deleteCurrentScene = async () => {
@@ -1613,6 +1637,7 @@
         h("div", { style: { ...S.muted, fontSize: "12px", marginTop: "4px" } },
           state
             ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${visibleItems.length} in review`
+              + (completedItems.length ? ` · ${completedItems.length} completed` : "")
             : "Reading scan state…"),
         error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
 
@@ -1699,7 +1724,9 @@
               state && (state.status === "running"
                         || state.status === "stopping")
                 ? "Scanning… results appear here as each scene finishes."
-                : "No pending results. Set a folder below and start a scan.")
+                : completedItems.length
+                  ? "No items left to review."
+                  : "No pending results. Set a folder below and start a scan.")
           : h("div", null,
               item && h("div", { style: { marginTop: "16px", paddingTop: "14px", borderTop: `1px solid ${COLORS.line}` } },
                 current && preview
@@ -2039,6 +2066,39 @@
           job.status === "error" && h("div", {
             style: { flexBasis: "100%", color: COLORS.error },
           }, job.error)))),
+      completedItems.length > 0 && h("section", { style: card },
+        h("div", { style: { fontWeight: 700, marginBottom: "10px" } },
+          `Completed (${completedItems.length})`),
+        completedItems.map((entry) => h("div", {
+          key: entry.id,
+          style: {
+            display: "flex", alignItems: "center", gap: "8px",
+            flexWrap: "wrap", padding: "6px 0",
+            borderBottom: `1px solid ${COLORS.line}`, fontSize: "12px",
+          },
+        },
+          h("a", {
+            href: `/scenes/${entry.id}`,
+            target: "_blank",
+            rel: "noopener",
+            title: entry.file || entry.title || `scene ${entry.id}`,
+            style: {
+              flex: "1 1 260px", minWidth: 0, overflow: "hidden",
+              textOverflow: "ellipsis", whiteSpace: "nowrap",
+              color: COLORS.accent,
+            },
+          }, entry.file || entry.title || `scene ${entry.id}`),
+          h("span", {
+            style: {
+              fontWeight: 600,
+              color: entry.status === "applied" ? COLORS.ok : COLORS.muted,
+            },
+          }, entry.status === "applied" ? "Applied" : "Ignored"),
+          h("button", {
+            type: "button",
+            style: { ...pageButton, padding: "3px 8px" },
+            onClick: () => restoreCompleted(entry.id),
+          }, "Review again")))),
       h("section", { style: card },
         h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Scan folder"),
         h("div", { style: { display: "flex", gap: "14px", alignItems: "end", flexWrap: "wrap" } },
