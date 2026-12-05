@@ -1046,7 +1046,6 @@
 
     const start = async () => {
       setError("");
-      setApplyStatus(null);
       try {
         await gql(
           `mutation($p: ID!, $t: String!, $a: Map) {
