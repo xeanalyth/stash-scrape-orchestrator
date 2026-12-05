@@ -408,8 +408,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         if filename:
             title = core.title_from_path(filename)
         ignore_existing_urls = True
-    ignore_existing_urls = bool(args.get("ignore_existing_urls"))
-    filename_only = bool(args.get("filename_only")) or filename_only
+    ignore_existing_urls = bool(args.get("ignore_existing_urls")) or filename_only
     all_urls = current.get("urls") or []
     if ignore_existing_urls:
         # Treat a reset/mismatched scene as if it had no URL at all, so the
@@ -1178,6 +1177,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     }
     exclude_studio = bool(args.get("exclude_studio"))
     ignore_existing_urls = bool(args.get("ignore_existing_urls"))
+    filename_only = bool(args.get("filename_only"))
     delete_performer_ids = {
         str(value) for value in args.get("delete_performers") or [] if value
     }

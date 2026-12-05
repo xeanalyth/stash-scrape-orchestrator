@@ -2,8 +2,8 @@ id: ScrapeOrchestrator
 name: Scrape Orchestrator
 metadata:
   description: Priority-aware scene scraping with a field-by-field preview before applying.
-version: 1dca7600
-date: "2026-12-05 05:30:04"
+version: 0acd94cb
+date: "2026-12-05 05:30:48"
 requires: []
 source_repository: ""
 files:
