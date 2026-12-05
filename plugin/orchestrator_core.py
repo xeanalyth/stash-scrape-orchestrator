@@ -509,7 +509,7 @@ def build_tiers(filename: Optional[str], url: Optional[str],
                 ) -> List[Tuple[str, List[Candidate]]]:
     priority = config.get("priority") or {}
     aliases = config.get("site_aliases") or {}
-    source: List[Tuple[Scraper, str]] = []
+    source: List[Tuple[Scraper, str, Optional[str]]] = []
     seen = set()
 
     scene_urls = []
@@ -528,7 +528,13 @@ def build_tiers(filename: Optional[str], url: Optional[str],
         for scraper, reason in filename_matches(filename, scrapers, aliases):
             if scraper.id not in seen:
                 seen.add(scraper.id)
-                source.append((scraper, reason))
+                # Prefer a scene URL that belongs to this scraper.
+                matched_url = None
+                for scene_url in scene_urls:
+                    if url_matches(scene_url, [scraper]):
+                        matched_url = scene_url
+                        break
+                source.append((scraper, reason, matched_url))
 
     tiers: List[Tuple[str, List[Candidate]]] = []
     if source:
