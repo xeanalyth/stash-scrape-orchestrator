@@ -543,8 +543,10 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(0);
     const [rows, setRows] = React.useState([]);
-    const [applying, setApplying] = React.useState(false);
     const [markOrganized, setMarkOrganized] = React.useState(false);
+    const [applyJobs, setApplyJobs] = React.useState([]);
+    const processingRef = React.useRef(false);
+    const jobSeq = React.useRef(0);
     const [candidateImage, setCandidateImage] = React.useState("");
     const imageCache = React.useRef({});
 
@@ -887,7 +889,6 @@
     const [excludeStudio, setExcludeStudio] = React.useState(false);
     const [deletePerformers, setDeletePerformers] = React.useState([]);
     const [deleteTags, setDeleteTags] = React.useState([]);
-    const [applyStatus, setApplyStatus] = React.useState(null);
     const imageCache = React.useRef({});
 
     const refresh = async () => {
@@ -910,6 +911,9 @@
     const pending = (state && state.items) || [];
     const item = pending[index] || null;
     const itemApplied = Boolean(item && item.status === "applied");
+    const currentJob = item && applyJobs.find((job) =>
+      String(job.sceneId) === String(item.id)
+      && (job.status === "queued" || job.status === "applying"));
 
     React.useEffect(() => {
       if (index > Math.max(0, pending.length - 1)) {
@@ -1012,8 +1016,23 @@
       }
     };
 
+    const jumpToJob = (job) => {
+      const pos = pending.findIndex(
+        (entry) => String(entry.id) === String(job.sceneId));
+      if (pos >= 0) {
+        setIndex(pos);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        setError(`Scene ${job.sceneId} is no longer in the review list.`);
+      }
+    };
+
     const apply = () => {
       if (!candidate || !preview || !item || itemApplied) return;
+      const existingJob = applyJobs.find((job) =>
+        String(job.sceneId) === String(item.id)
+        && (job.status === "queued" || job.status === "applying"));
+      if (existingJob) return;
       const fields = rows
         .filter((row) => row.checked
           || (row.key === "tags" && deleteTags.length)
@@ -1035,82 +1054,80 @@
       const targetCandidate = candidate;
       const targetPreview = preview;
       const label = target.file || target.title || `scene ${target.id}`;
-      setApplying(true);
+      const job = {
+        key: `job-${Date.now()}-${jobSeq.current++}`,
+        sceneId: String(target.id),
+        label,
+        scraper: targetCandidate.scraper,
+        status: "queued",
+        error: "",
+        queuedAt: Date.now(),
+        payload: {
+          scraper: targetCandidate.scraper,
+          title: targetPreview.source_title,
+          url: targetCandidate.source_url || targetPreview.source_url,
+          fields,
+          organized: markOrganized,
+          excluded_performers: excludedPerformers,
+          excluded_tags: excludedTags,
+          exclude_studio: excludeStudio,
+          add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
+          add_performers: Boolean(
+            (rows.find((row) => row.key === "performers") || {}).checked),
+          delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
+          delete_performers: deletePerformers
+            .map((person) => person.id).filter(Boolean),
+        },
+      };
+      setApplyJobs((jobs) => [...jobs, job]);
       setError("");
-      setApplyStatus({ kind: "pending", text: `Applying ${targetCandidate.scraper} to ${label}…` });
+      // Move on immediately; the queue worker applies this item in the
+      // background. Skip entries that are already applied.
+      let nextPos = index + 1;
+      while (nextPos < pending.length
+             && pending[nextPos].status === "applied") {
+        nextPos += 1;
+      }
+      if (nextPos < pending.length) setIndex(nextPos);
+    };
 
-      // Run in the background: the reviewer stays usable and the result is
-      // reported in the status bar, red on failure.
+    // One apply at a time, in the background.  The reviewer can keep
+    // queueing items while this runs.
+    React.useEffect(() => {
+      if (processingRef.current) return;
+      const nextJob = applyJobs.find((job) => job.status === "queued");
+      if (!nextJob) return;
+      processingRef.current = true;
+      const update = (patch) => setApplyJobs((jobs) => jobs.map((job) =>
+        job.key === nextJob.key ? { ...job, ...patch } : job));
       (async () => {
+        update({ status: "applying" });
         try {
           const result = await runOperation({
             mode: "apply",
-            scene_id: target.id,
-            scraper: targetCandidate.scraper,
-            title: targetPreview.source_title,
-            url: targetCandidate.source_url || targetPreview.source_url,
-            fields,
-            organized: markOrganized,
-            excluded_performers: excludedPerformers,
-            excluded_tags: excludedTags,
-            exclude_studio: excludeStudio,
-            add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
-            add_performers: Boolean(
-              (rows.find((row) => row.key === "performers") || {}).checked),
-            delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
-            delete_performers: deletePerformers
-              .map((person) => person.id).filter(Boolean),
+            scene_id: nextJob.sceneId,
+            ...nextJob.payload,
           });
-          await runOperation({ mode: "review_mark", scene_id: target.id, status: "applied" });
-          const latest = await refresh();
-          // Applied items stay in the results marked done, so advance to the
-          // next entry that is not itself already applied. Use the refreshed
-          // list: a running scan may have added items while we applied.
-          const latestItems = (latest && latest.items) || [];
-          const currentPos = latestItems.findIndex(
-            (entry) => String(entry.id) === String(target.id));
-          let nextPos = (currentPos >= 0 ? currentPos : index) + 1;
-          while (nextPos < latestItems.length
-                 && latestItems[nextPos].status === "applied") {
-            nextPos += 1;
-          }
-          if (nextPos < latestItems.length) setIndex(nextPos);
-          const changes = (result && result.changes) || {};
-          const parts = [];
-          if (changes.title) parts.push("title");
-          if ((changes.urls_added || []).length) {
-            parts.push(`urls +${changes.urls_added.length}`);
-          }
-          if (changes.studio) parts.push(`studio ${changes.studio.name}`);
-          if ((changes.tags_added || []).length) {
-            parts.push(`tags +${changes.tags_added.length}`);
-          }
-          if ((changes.tags_removed || []).length) {
-            parts.push(`tags -${changes.tags_removed.length}`);
-          }
-          if ((changes.performers_added || []).length) {
-            parts.push(`performers +${changes.performers_added.length}`);
-          }
-          if ((changes.performers_removed || []).length) {
-            parts.push(`performers -${changes.performers_removed.length}`);
-          }
-          if (changes.cover_updated) parts.push("cover");
-          if (changes.organized) parts.push("organized");
-          setApplyStatus({
-            kind: "done",
-            text: `Applied ${targetCandidate.scraper} to ${label}`
-              + (parts.length ? ` — ${parts.join(", ")}` : "") + ".",
+          await runOperation({
+            mode: "review_mark", scene_id: nextJob.sceneId, status: "applied",
+          });
+          await refresh();
+          update({
+            status: "done",
+            changes: (result && result.changes) || {},
+            finishedAt: Date.now(),
           });
         } catch (exc) {
-          setApplyStatus({
-            kind: "error",
-            text: `Apply failed for ${label}: ${String(exc && exc.message || exc)}`,
+          update({
+            status: "error",
+            error: String(exc && exc.message || exc),
           });
         } finally {
-          setApplying(false);
+          processingRef.current = false;
+          setApplyJobs((jobs) => jobs.slice());
         }
       })();
-    };
+    }, [applyJobs]);
 
     const counts = (state && state.counts) || {};
     const progress = state && state.total
@@ -1565,33 +1582,65 @@
                             h("div", { style: { display: "flex", gap: "8px" } },
                               h("button", { type: "button", style: pageButton,
                                 onClick: () => mark("skipped") }, "Skip this"),
-                              h("button", { type: "button", style: applying
-                                ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" }
-                                : itemApplied || nothingToChange ? S.button : S.primary,
-                                disabled: applying || itemApplied,
+                              h("button", { type: "button", style:
+                                currentJob || itemApplied || nothingToChange
+                                  ? S.button : S.primary,
+                                disabled: Boolean(currentJob) || itemApplied,
                                 onClick: apply },
-                                applying ? "Applying"
+                                currentJob
+                                  ? (currentJob.status === "applying"
+                                      ? "Applying" : "Queued")
                                   : itemApplied ? "Already Applied"
                                   : nothingToChange ? "Next"
                                   : "Apply selected & next"))))))
                   : h("div", { style: S.muted }, "Loading preview…")))),
-      applyStatus && h("div", {
-        style: {
-          marginTop: "14px",
-          padding: "10px 14px",
-          borderRadius: "8px",
-          borderLeft: `4px solid ${applyStatus.kind === "error" ? COLORS.error : applyStatus.kind === "done" ? COLORS.ok : COLORS.accent}`,
-          background: applyStatus.kind === "error" ? "rgba(209,77,65,.12)" : applyStatus.kind === "done" ? "rgba(135,154,57,.12)" : "rgba(67,133,190,.12)",
-          color: applyStatus.kind === "error" ? COLORS.error : COLORS.text,
-          fontWeight: 600,
+      applyJobs.length > 0 && h("div", { style: { marginTop: "14px" } },
+        h("div", {
+          style: { display: "flex", alignItems: "center",
+            justifyContent: "space-between", gap: "8px", marginBottom: "6px" },
         },
-      },
-        h("span", null, applyStatus.text),
-        h("button", {
-          type: "button",
-          style: { ...pageButton, marginLeft: "12px", padding: "3px 8px" },
-          onClick: () => setApplyStatus(null),
-        }, "Dismiss")),
+          h("div", { style: { fontWeight: 700 } }, "Apply queue"),
+          h("button", {
+            type: "button",
+            style: { ...pageButton, padding: "3px 8px" },
+            onClick: () => setApplyJobs((jobs) =>
+              jobs.filter((job) => job.status !== "done")),
+          }, "Clear finished")),
+        applyJobs.map((job) => h("div", {
+          key: job.key,
+          style: {
+            display: "flex", alignItems: "baseline", gap: "8px",
+            flexWrap: "wrap", padding: "6px 10px", marginBottom: "4px",
+            borderRadius: "8px", border: `1px solid ${COLORS.line}`,
+            borderLeft: `4px solid ${job.status === "error" ? COLORS.error
+              : job.status === "done" ? COLORS.ok : COLORS.accent}`,
+            background: COLORS.panel, fontSize: "12px",
+          },
+        },
+          h("span", {
+            title: job.label,
+            style: {
+              flex: "1 1 260px", minWidth: 0, overflow: "hidden",
+              textOverflow: "ellipsis", whiteSpace: "nowrap",
+            },
+          }, job.label),
+          h("span", {
+            style: {
+              fontWeight: 600,
+              color: job.status === "error" ? COLORS.error
+                : job.status === "done" ? COLORS.ok : COLORS.accent,
+            },
+          }, job.status === "queued" ? "Queued"
+            : job.status === "applying" ? "Applying…"
+            : job.status === "done" ? "Applied" : "Failed"),
+          job.status === "error" && h("a", {
+            href: "#",
+            onClick: (e) => { e.preventDefault(); jumpToJob(job); },
+            style: { color: COLORS.error, textDecoration: "underline" },
+          }, "Go to item"),
+          job.status === "error" && h("div", {
+            style: { flexBasis: "100%", color: COLORS.error },
+          }, job.error)))),
       h("section", { style: card },
         h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Scan folder"),
         h("div", { style: { display: "flex", gap: "14px", alignItems: "end", flexWrap: "wrap" } },

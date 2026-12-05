@@ -226,9 +226,12 @@ Full-page route: `/scrapeorchestrator`.
   green, new URLs with a **NEW** badge.
 - Rows auto-untick when there is nothing to change. If nothing at all needs
   changing, the page says so and the button becomes **Next**.
-- Apply runs in the background. Status appears below the preview panel,
-  red on error, and summarises changes (`tags +2`, `performers -1`, etc.).
-  The apply button is greyed/disabled and reads **Applying** while running.
+- Applies are queued and processed one at a time in the background. Queueing
+  an item advances to the next immediately; the status window below the
+  preview lists every job (`Queued`, `Applying…`, `Applied`, `Failed`).
+  Failed jobs show **Go to item**, which jumps back to that review entry.
+  The button for a queued item reads **Queued**/**Applying** and is disabled;
+  other items can still be queued.
 - Applied scenes leave the list immediately and are not revisited.
 
 ## Logging
