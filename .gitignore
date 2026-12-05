@@ -14,3 +14,6 @@ plugin/skipped.tmp
 .DS_Store
 .idea/
 .vscode/
+
+# Local scene backups (may contain personal metadata)
+backups/
