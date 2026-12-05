@@ -428,7 +428,12 @@ def preview_scene(base_url: str, current: Dict[str, Any],
             tier_best = scored[0]
             if best is None or tier_best.score > best.score:
                 best = tier_best
-            if not deepen and tier_best.score >= min_score:
+            # A real source-URL match can stop at min_score. Filename/title
+            # only matches must clear the higher bar, otherwise keep looking
+            # in the remaining tiers.
+            tier_threshold = (min_score if tier_best.candidate.url
+                              else min_score + 0.10)
+            if not deepen and tier_best.score >= tier_threshold:
                 stopped_tier = tier_name
                 break
 
