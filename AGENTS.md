@@ -310,6 +310,10 @@ The manifest hash is SHA-256 over the concatenated `HASH_FILES` in
   first scene URL breaks multi-URL results.
 - Tags-as-performers promotion only applies to multi-word/hyphenated names
   with a real performer match; do not promote generic single words.
+- Performer names with no spaces that arrive in CamelCase are split for
+  display, matching and creation (`JaneDoe` → `Jane Doe`,
+  `AJApplegate` → `AJ Applegate`). Names that already contain spaces are
+  left alone.
 - Do not log or hard-code proxy credentials.
 
 ## History

@@ -260,6 +260,23 @@ def name_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", normalize_name(value))
 
 
+def space_camel_case(value: str) -> str:
+    """Insert spaces into CamelCase names from scrapers (JaneDoe -> Jane Doe).
+
+    Only names without existing whitespace are touched; names that already
+    have a space are left alone. Acronym runs are kept together
+    (AJApplegate -> AJ Applegate).
+    """
+    text = " ".join(str(value or "").split())
+    if not text or any(char.isspace() for char in text):
+        return text
+    if not re.search(r"[A-Z]", text) or not re.search(r"[a-z]", text):
+        return text
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    return " ".join(text.split())
+
+
 def text_key(value: str) -> str:
     """Comparison key that keeps word spacing but ignores punctuation/case."""
     return " ".join(str(value or "").lower().replace("-", " ").split())

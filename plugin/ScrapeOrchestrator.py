@@ -228,7 +228,13 @@ def scene_filename(scene: Dict[str, Any]) -> str:
 
 
 def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -> Dict[str, Any]:
-    performers = scene.get("performers") or []
+    performers = []
+    for performer in scene.get("performers") or []:
+        if not isinstance(performer, dict):
+            continue
+        performer = dict(performer)
+        performer["name"] = core.space_camel_case(performer.get("name"))
+        performers.append(performer)
     tags = scene.get("tags") or []
     if scored is not None:
         # A tag that is just the performer's slug (anita-bellini) should not
@@ -312,7 +318,7 @@ def annotate_candidate(base_url: str, candidate: Dict[str, Any],
     seen = set()
 
     def add_person(name: str, source: str = "scraper") -> None:
-        name = " ".join(str(name or "").split())
+        name = core.space_camel_case(name)
         if not name:
             return
         key = core.name_key(name)
@@ -983,7 +989,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             log(f"apply scene={scene_id} performers: additions disabled")
         existing_performer_ids = existing_ids()["performer_ids"]
         for performer in (scene.get("performers") or []) if add_performers else []:
-            name = str((performer or {}).get("name") or "").strip()
+            name = core.space_camel_case((performer or {}).get("name"))
             if not name:
                 continue
             if core.name_key(name) in excluded_performers:
