@@ -399,6 +399,10 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         # Existing titles can be wrong (from an earlier bad scrape); use the
         # original filename as the search title instead.
         title = core.title_from_path(filename)
+    search_title = str(args.get("search_title") or "").strip()
+    if search_title:
+        # Explicit search string entered by the user for a deep search.
+        title = search_title
     ignore_existing_urls = bool(args.get("ignore_existing_urls"))
     all_urls = current.get("urls") or []
     if ignore_existing_urls:
@@ -496,6 +500,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "deepened": deepen,
         "ignore_existing_urls": ignore_existing_urls,
         "prefer_filename": bool(args.get("prefer_filename")),
+        "search_title": search_title,
     }
 
 
@@ -528,6 +533,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         raise core.OrchestratorError(
             f"no stored preview for scene {scene_id}; run a scan first")
     stored = item["preview"]
+    search_title = str(args.get("search_title") or "").strip()
     tried = {str(value) for value in stored.get("tried_scrapers") or []}
     if not tried:
         # Older scans did not record attempted scrapers; use the candidates
@@ -539,7 +545,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         }
     installed = {scraper.id for scraper in core.list_scrapers(base_url)}
     remaining = installed - tried
-    if not remaining:
+    if not remaining and not search_title:
         return {
             "scene_id": scene_id,
             "added": [],
@@ -555,12 +561,53 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     current = get_scene(base_url, scene_id, timeout)
     deep_args = dict(args)
     deep_args["deepen"] = True
-    deep_args["skip_scrapers"] = sorted(tried)
-    if stored.get("ignore_existing_urls"):
+    if search_title:
+        # A new query string means rerun every scraper from scratch.
+        deep_args["search_title"] = search_title
+        deep_args["skip_scrapers"] = []
         deep_args["ignore_existing_urls"] = True
-    if stored.get("prefer_filename"):
-        deep_args["prefer_filename"] = True
+        deep_args["prefer_filename"] = False
+    else:
+        deep_args["skip_scrapers"] = sorted(tried)
+        if stored.get("ignore_existing_urls"):
+            deep_args["ignore_existing_urls"] = True
+        if stored.get("prefer_filename"):
+            deep_args["prefer_filename"] = True
     fresh = preview_scene(base_url, current, config, deep_args)
+
+    if search_title:
+        candidates = fresh.get("candidates") or []
+        out = dict(stored)
+        out.update({
+            "candidates": candidates,
+            "best_scraper": (candidates[0].get("scraper")
+                             if candidates else None),
+            "tried_scrapers": fresh.get("tried_scrapers") or [],
+            "deepened": int(stored.get("deepened") or 0) + 1,
+            "source_url": fresh.get("source_url"),
+            "source_title": fresh.get("source_title"),
+            "ignore_existing_urls": True,
+            "prefer_filename": False,
+            "search_title": search_title,
+        })
+        item["preview"] = out
+        if item.get("status") in ("no_match", "error") and candidates:
+            item["status"] = "pending"
+        save_scan_state(state)
+        log(
+            f"deep search scene={scene_id} title={search_title!r} "
+            f"candidates={len(candidates)}"
+        )
+        return {
+            "scene_id": scene_id,
+            "added": [c.get("scraper") for c in candidates],
+            "candidates": len(candidates),
+            "tried": out["tried_scrapers"],
+            "exhausted": True,
+            "replaced": True,
+            "search_title": search_title,
+            "preview": out,
+        }
 
     existing = {
         str(candidate.get("scraper")): candidate

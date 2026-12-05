@@ -916,6 +916,7 @@
     const [deleteGenerated, setDeleteGenerated] = React.useState(false);
     const [deleting, setDeleting] = React.useState(false);
     const [deleteError, setDeleteError] = React.useState("");
+    const [searchTitle, setSearchTitle] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
     const [coverChoice, setCoverChoice] = React.useState("current");
     const [excludedPerformers, setExcludedPerformers] = React.useState([]);
@@ -1017,6 +1018,7 @@
       setSelected(0);
       setDeleteOpen(false);
       setDeleteError("");
+      setSearchTitle("");
       if (!item) return;
       let cancelled = false;
       runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
@@ -1219,7 +1221,7 @@
       // the current index naturally moves on to the next entry.
     };
 
-    const digDeeper = () => {
+    const queueDeepen = (query) => {
       if (!item || !current) return;
       const existing = applyJobs.find((job) =>
         job.type === "deepen"
@@ -1231,14 +1233,22 @@
         key: `deepen-${Date.now()}-${jobSeq.current++}`,
         type: "deepen",
         sceneId: String(item.id),
-        label: `Dig deeper: ${label}`,
+        label: query ? `Deep search: ${query}` : `Dig deeper: ${label}`,
         status: "queued",
         error: "",
         queuedAt: Date.now(),
-        payload: {},
+        payload: query ? { search_title: query } : {},
       };
       setApplyJobs((jobs) => [...jobs, job]);
       setError("");
+    };
+
+    const digDeeper = () => queueDeepen("");
+
+    const deepSearch = () => {
+      const query = searchTitle.trim();
+      if (!query) return;
+      queueDeepen(query);
     };
 
     // One apply at a time, in the background.  The reviewer can keep
@@ -1257,6 +1267,7 @@
             const result = await runOperation({
               mode: "deepen",
               scene_id: nextJob.sceneId,
+              ...(nextJob.payload || {}),
             });
             await refresh();
             if (currentSceneIdRef.current === String(nextJob.sceneId)) {
@@ -1809,6 +1820,32 @@
                           nothingToChange && h("div", {
                             style: { ...S.muted, marginTop: "12px" },
                           }, "Nothing to review — everything already matches."),
+                          h("div", {
+                            style: { display: "flex", gap: "8px",
+                              flexWrap: "wrap", alignItems: "center",
+                              marginTop: "12px" },
+                          },
+                            h("input", {
+                              type: "text", value: searchTitle,
+                              placeholder: "New search title or name…",
+                              onChange: (e) => setSearchTitle(e.target.value),
+                              onKeyDown: (e) => {
+                                if (e.key === "Enter") deepSearch();
+                              },
+                              style: {
+                                padding: "7px 9px", borderRadius: "8px",
+                                border: `1px solid ${COLORS.line}`,
+                                background: COLORS.panel, color: COLORS.text,
+                                font: "13px/1.2 system-ui, sans-serif",
+                                minWidth: "260px",
+                              },
+                            }),
+                            h("button", {
+                              type: "button", style: pageButton,
+                              disabled: Boolean(currentDeepenJob) || !current
+                                || !searchTitle.trim(),
+                              onClick: deepSearch,
+                            }, "Deep search")),
                           h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
                             h("label", { style: { display: "flex", gap: "6px", alignItems: "center", ...S.muted } },
                               h("input", {
