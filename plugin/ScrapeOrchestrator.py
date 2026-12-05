@@ -470,10 +470,16 @@ def preview_scene(base_url: str, current: Dict[str, Any],
     provisional.sort(
         key=lambda value: float(value.get("score") or 0), reverse=True)
     strong = [value for value in provisional if not value.get("weak")]
-    # If anything looks reliable, do not present weak matches as normal
-    # choices. If nothing is reliable, expose the single best weak result so
-    # it can still be inspected (and only applied with confirmation).
-    candidates = strong if strong else provisional[:1]
+    if deepen:
+        # Deep scans/digs are exploratory: show every candidate, flagged weak
+        # where appropriate, so the lower tiers remain inspectable.
+        candidates = provisional
+    elif strong:
+        candidates = strong
+    else:
+        # Normal scan with nothing reliable: expose only the best weak result
+        # as a last resort.
+        candidates = provisional[:1]
     hidden_weak = len(provisional) - len(candidates)
     if hidden_weak:
         log(f"preview scene={scene_id} hid {hidden_weak} weak candidate(s)")

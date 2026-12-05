@@ -498,8 +498,8 @@ def search_hint_candidates(title: str, scrapers: Sequence[Scraper],
 
 
 def supports_title(scraper: Scraper) -> bool:
-    return not scraper.supported or any(
-        item in ("NAME", "FRAGMENT") for item in scraper.supported)
+    # FRAGMENT scrapers use a {url} placeholder and cannot run from a title.
+    return not scraper.supported or "NAME" in scraper.supported
 
 
 def build_tiers(filename: Optional[str], url: Optional[str],
@@ -1025,6 +1025,11 @@ def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
 
     def run(candidate: Candidate) -> Scored:
         target_url = candidate.url or url
+        if (not target_url and candidate.scraper.supported
+                and "NAME" not in candidate.scraper.supported):
+            return Scored(
+                candidate, {}, 0.0, 0.0, ["needs a URL"], 0.0,
+                "skipped: scraper needs a URL")
         scene, error, seconds = scrape_scene(
             base_url, candidate.scraper.id, title, target_url, timeout)
         if not scene:
