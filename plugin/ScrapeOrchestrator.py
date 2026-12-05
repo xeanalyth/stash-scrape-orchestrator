@@ -1043,10 +1043,11 @@ def save_queue(data: Dict[str, Any]) -> None:
 def queue_enqueue(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     job = dict(args.get("job") or {})
     job_type = str(job.get("type") or "")
-    if job_type not in ("apply", "deepen"):
-        raise core.OrchestratorError("queue job type must be apply or deepen")
+    if job_type not in ("apply", "deepen", "scan"):
+        raise core.OrchestratorError(
+            "queue job type must be apply, deepen or scan")
     scene_id = str(job.get("sceneId") or job.get("scene_id") or "")
-    if not scene_id:
+    if job_type != "scan" and not scene_id:
         raise core.OrchestratorError("queue job needs a scene id")
     data = load_queue()
     jobs = data["jobs"]
@@ -1130,7 +1131,14 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
             job["started_at"] = _now()
             save_queue(data)
             try:
-                if job.get("type") == "deepen":
+                if job.get("type") == "scan":
+                    result = scan(connection, job.get("payload") or {})
+                    job["changes"] = {
+                        "status": result.get("status"),
+                        "scanned": result.get("scanned"),
+                        "total": result.get("total"),
+                    }
+                elif job.get("type") == "deepen":
                     result = deepen(connection, job.get("payload") or {})
                     job["changes"] = {
                         "added": result.get("added") or [],
