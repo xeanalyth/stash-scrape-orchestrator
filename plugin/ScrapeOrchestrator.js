@@ -264,13 +264,16 @@
           }, src ? "Image unavailable" : "No image yet"));
   }
 
-  function UrlLine({ url, matched, isNew, muted }) {
-    const color = matched ? COLORS.ok : muted ? COLORS.muted : COLORS.text;
+  function UrlLine({ url, matched, isNew, muted, deleted }) {
+    const color = deleted ? COLORS.error
+      : matched ? COLORS.ok : muted ? COLORS.muted : COLORS.text;
     return h("div", {
       title: url,
       style: {
         overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         color, padding: "1px 0",
+        textDecoration: deleted ? "line-through" : "none",
+        opacity: deleted ? 0.7 : 1,
       },
     },
       url,
@@ -633,6 +636,7 @@
       setExcludeStudio(false);
       setDeletePerformers([]);
       setDeleteTags([]);
+      setDeleteUrls([]);
       if (!item || !candidate || !preview) return;
       const key = `${item.id}:${candidate.scraper}`;
       if (imageCache.current[key]) {
@@ -924,6 +928,7 @@
     const [excludeStudio, setExcludeStudio] = React.useState(false);
     const [deletePerformers, setDeletePerformers] = React.useState([]);
     const [deleteTags, setDeleteTags] = React.useState([]);
+    const [deleteUrls, setDeleteUrls] = React.useState([]);
     const imageCache = React.useRef({});
 
     const refresh = async () => {
@@ -1042,6 +1047,9 @@
 
     const hasReviewChanges = Boolean(markOrganized)
       || coverChoice === "scraper"
+      || deleteTags.length > 0
+      || deletePerformers.length > 0
+      || deleteUrls.length > 0
       || rows.some((row) => row.checked);
     const nothingToChange = Boolean(current && candidate) && !hasReviewChanges;
 
@@ -1165,7 +1173,8 @@
       const fields = rows
         .filter((row) => row.checked
           || (row.key === "tags" && deleteTags.length)
-          || (row.key === "performers" && deletePerformers.length))
+          || (row.key === "performers" && deletePerformers.length)
+          || (row.key === "urls" && deleteUrls.length))
         .map((row) => row.key);
       if (coverChoice === "scraper" && !fields.includes("cover")) {
         fields.push("cover");
@@ -1174,6 +1183,7 @@
       if (deletePerformers.length && !fields.includes("performers")) {
         fields.push("performers");
       }
+      if (deleteUrls.length && !fields.includes("urls")) fields.push("urls");
       if (!fields.length && !markOrganized) {
         // Nothing to apply: move on (or back from the last entry).
         if (nextUnactionedIndex !== null) {
@@ -1213,6 +1223,7 @@
           delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
           delete_performers: deletePerformers
             .map((person) => person.id).filter(Boolean),
+          delete_urls: deleteUrls,
         },
       };
       setApplyJobs((jobs) => [...jobs, job]);
@@ -1495,9 +1506,28 @@
         const matched = currentUrls.filter((url) => candidateSet.has(url));
         const currentOnly = currentUrls.filter((url) => !candidateSet.has(url));
         if (!currentUrls.length) return h("span", { style: { ...S.muted } }, "—");
+        const renderUrl = (url, isMatched) => {
+          const deleted = deleteUrls.includes(url);
+          return h("div", {
+            key: url,
+            style: { display: "flex", alignItems: "center", gap: "4px" },
+          },
+            h(UrlLine, { url, matched: isMatched, muted: !isMatched, deleted }),
+            h("button", {
+              type: "button",
+              title: deleted ? "Keep this URL" : "Remove this URL",
+              onClick: () => toggleValue(url, deleteUrls, setDeleteUrls),
+              style: {
+                background: "transparent", border: "none",
+                color: deleted ? COLORS.error : COLORS.muted,
+                cursor: "pointer", fontSize: "14px", lineHeight: 1,
+                padding: "0 2px", flex: "0 0 auto",
+              },
+            }, "×"));
+        };
         return h("div", null,
-          matched.map((url) => h(UrlLine, { key: url, url, matched: true })),
-          currentOnly.map((url) => h(UrlLine, { key: url, url, muted: true })));
+          matched.map((url) => renderUrl(url, true)),
+          currentOnly.map((url) => renderUrl(url, false)));
       }
       if (row.key === "studio" && candidate && candidate.studio_match) {
         const current = (preview.scene || {}).studio || {};
@@ -1803,11 +1833,13 @@
                               type: "checkbox",
                               checked: row.checked
                                 || (row.key === "tags" && deleteTags.length > 0)
-                                || (row.key === "performers" && deletePerformers.length > 0),
+                                || (row.key === "performers" && deletePerformers.length > 0)
+                                || (row.key === "urls" && deleteUrls.length > 0),
                               onChange: (e) => {
                                 if (!e.target.checked) {
                                   if (row.key === "tags") setDeleteTags([]);
                                   if (row.key === "performers") setDeletePerformers([]);
+                                  if (row.key === "urls") setDeleteUrls([]);
                                 }
                                 const next = rows.slice();
                                 next[i] = { ...row, checked: e.target.checked };
