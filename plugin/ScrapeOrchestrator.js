@@ -1533,18 +1533,19 @@
         },
           h("div", { style: { fontWeight: 700 } },
             item
-              ? `Review Results: ${index + 1} of ${pending.length} - `
+              ? `Review Results: `
                 + (item.file || item.title || `scene ${item.id}`)
               : "Review Results"),
-          item && h("div", { style: { display: "flex", gap: "6px" } },
+          item && h("div", {
+            style: { display: "flex", gap: "6px", alignItems: "center" },
+          },
             h("button", {
-              type: "button",
-              style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+              type: "button", style: pageButton,
               disabled: index <= 0,
               title: "First item",
               "aria-label": "First item",
               onClick: () => goToIndex(0),
-            }, "⇤"),
+            }, "First"),
             h("button", {
               type: "button",
               style: { ...pageButton, minWidth: "36px", textAlign: "center" },
@@ -1553,6 +1554,8 @@
               "aria-label": "Previous item",
               onClick: () => goToIndex(index - 1),
             }, "←"),
+            h("span", { style: { ...S.muted, whiteSpace: "nowrap" } },
+              `${index + 1} of ${pending.length}`),
             h("button", {
               type: "button",
               style: { ...pageButton, minWidth: "36px", textAlign: "center" },
@@ -1566,13 +1569,12 @@
               },
             }, "→"),
             h("button", {
-              type: "button",
-              style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+              type: "button", style: pageButton,
               disabled: pending.length === 0 || index >= pending.length - 1,
               title: "Last item",
               "aria-label": "Last item",
               onClick: () => goToIndex(pending.length - 1),
-            }, "⇥"))),
+            }, "Last"))),
         pending.length === 0
           ? h("div", { style: S.muted },
               state && state.status === "running"
