@@ -894,8 +894,10 @@
       try {
         const data = await runOperation({ mode: "scan_status" });
         setState(data || { status: "none", items: [] });
+        return data;
       } catch (exc) {
         setError(String(exc && exc.message || exc));
+        return null;
       }
     };
 
@@ -1059,10 +1061,19 @@
               .map((person) => person.id).filter(Boolean),
           });
           await runOperation({ mode: "review_mark", scene_id: target.id, status: "applied" });
-          await refresh();
-          // Applied items stay in the results marked done, so advance
-          // explicitly to the next reviewable entry.
-          setIndex((currentIndex) => Math.min(currentIndex + 1, pending.length - 1));
+          const latest = await refresh();
+          // Applied items stay in the results marked done, so advance to the
+          // next entry that is not itself already applied. Use the refreshed
+          // list: a running scan may have added items while we applied.
+          const latestItems = (latest && latest.items) || [];
+          const currentPos = latestItems.findIndex(
+            (entry) => String(entry.id) === String(target.id));
+          let nextPos = (currentPos >= 0 ? currentPos : index) + 1;
+          while (nextPos < latestItems.length
+                 && latestItems[nextPos].status === "applied") {
+            nextPos += 1;
+          }
+          if (nextPos < latestItems.length) setIndex(nextPos);
           const changes = (result && result.changes) || {};
           const parts = [];
           if (changes.title) parts.push("title");
