@@ -900,7 +900,7 @@
     const [scope, setScope] = React.useState("unorganized");
     const [folder, setFolder] = React.useState("/data/media/Adult/2026");
     const [limit, setLimit] = React.useState(50);
-    const [skipExistingUrls, setSkipExistingUrls] = React.useState(false);
+    const [deepScan, setDeepScan] = React.useState(false);
     const [ignoreExistingMetadata, setIgnoreExistingMetadata] = React.useState(false);
     const [stopping, setStopping] = React.useState(false);
     const [index, setIndex] = React.useState(0);
@@ -1090,7 +1090,7 @@
             t: "Scan scenes",
             a: {
               mode: "scan", scope, folder, limit: String(limit),
-              skip_existing_urls: skipExistingUrls,
+              deep_scan: deepScan,
               ignore_existing_urls: ignoreExistingMetadata,
               prefer_filename: ignoreExistingMetadata,
             },
@@ -1994,10 +1994,10 @@
               marginBottom: "6px" },
           },
             h("input", {
-              type: "checkbox", checked: skipExistingUrls,
-              onChange: (e) => setSkipExistingUrls(e.target.checked),
+              type: "checkbox", checked: deepScan,
+              onChange: (e) => setDeepScan(e.target.checked),
             }),
-            "Skip existing URLs"),
+            "Deep Scan"),
           h("label", {
             style: { display: "flex", gap: "6px", alignItems: "center",
               marginBottom: "6px" },
@@ -2006,7 +2006,7 @@
               type: "checkbox", checked: ignoreExistingMetadata,
               onChange: (e) => setIgnoreExistingMetadata(e.target.checked),
             }),
-            "Ignore existing metadata and URLs"),
+            "Ignore existing metadata"),
           h("button", {
             type: "button",
             style: scanBusy

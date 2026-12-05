@@ -419,7 +419,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
     skip_scrapers = {
         str(value) for value in args.get("skip_scrapers") or [] if value
     }
-    deepen = bool(args.get("deepen"))
+    deepen = bool(args.get("deepen") or args.get("deep_scan"))
     best: Optional[core.Scored] = None
     all_scored: List[core.Scored] = []
     attempted = set()
