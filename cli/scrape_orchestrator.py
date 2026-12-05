@@ -841,6 +841,40 @@ def find_one(base_url: str, entity: str, name: str,
     return None
 
 
+def find_by_normalized_name(base_url: str, entity: str, name: str,
+                           timeout: float) -> Optional[Dict[str, Any]]:
+    """Find an entity whose spaced/punctuation variant matches ``name``.
+
+    Used as a last resort when a create hook merges a new studio into an
+    existing one without copying the alias (e.g. Pornpros -> Porn Pros).
+    Only call this for small entity types such as Studio.
+    """
+    alias_field = "alias_list" if entity == "Performer" else "aliases"
+    plural = entity.lower() + "s"
+    query = f"""
+      query {{
+        find{entity}s(filter: {{ per_page: -1 }}) {{
+          {plural} {{ id name {alias_field} }}
+        }}
+      }}
+    """
+    result = graphql(base_url, query, {}, timeout=timeout)
+    if result.get("errors"):
+        return None
+    items = ((result.get("data") or {}).get(f"find{entity}s") or {}).get(
+        plural) or []
+    wanted = name_key(name)
+    matches = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        values = [item.get("name")]
+        values.extend(item.get(alias_field) or [])
+        if any(name_key(value) == wanted for value in values if value):
+            matches.append(item)
+    return matches[0] if len(matches) == 1 else None
+
+
 def create_entity(base_url: str, entity: str, name: str,
                   url: Optional[str], timeout: float) -> Dict[str, Any]:
     mutation_name = f"{entity.lower()}Create"
@@ -874,6 +908,13 @@ def resolve_entity(base_url: str, entity: str, name: str,
     found = find_one(base_url, entity, name, timeout)
     if found:
         return str(found["id"])
+    if entity == "Studio":
+        # A create hook may merge a new studio into an existing spaced name
+        # (Pornpros -> Porn Pros) without preserving the alias.
+        normalized = find_by_normalized_name(
+            base_url, entity, name, timeout)
+        if normalized:
+            return str(normalized["id"])
     try:
         created = create_entity(base_url, entity, name, url, timeout)
     except OrchestratorError:
@@ -882,6 +923,11 @@ def resolve_entity(base_url: str, entity: str, name: str,
         found = find_one(base_url, entity, name, timeout)
         if found and found.get("id"):
             return str(found["id"])
+        if entity == "Studio":
+            normalized = find_by_normalized_name(
+                base_url, entity, name, timeout)
+            if normalized:
+                return str(normalized["id"])
         raise
     if isinstance(created, dict) and created.get("id"):
         return str(created["id"])
@@ -889,6 +935,11 @@ def resolve_entity(base_url: str, entity: str, name: str,
     found = find_one(base_url, entity, name, timeout)
     if found and found.get("id"):
         return str(found["id"])
+    if entity == "Studio":
+        normalized = find_by_normalized_name(
+            base_url, entity, name, timeout)
+        if normalized:
+            return str(normalized["id"])
     raise OrchestratorError(
         f"could not create or find {entity.lower()} {name!r}")
 
