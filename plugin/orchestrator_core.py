@@ -79,6 +79,7 @@ SCENE_FIELDS = """
   studio { name url }
   performers { name url }
   tags { name }
+  image
 """
 SCENE_FIELDS_WITH_IMAGE = SCENE_FIELDS + " image"
 
@@ -393,6 +394,35 @@ def resolve_scraper_id(base_url: str, value: str,
     return scraper.id if scraper else None
 
 
+def config_warnings(config: Dict[str, Any],
+                    scrapers: Sequence[Scraper]) -> List[str]:
+    """Return unresolved or ambiguous scraper config entries."""
+    warnings = []
+    priority = config.get("priority") or {}
+    entries = []
+    for group in ("primary", "secondary"):
+        entries.extend(
+            (group, str(value)) for value in priority.get(group) or [])
+    for key, values in (config.get("site_aliases") or {}).items():
+        for value in values or []:
+            entries.append((f"site_aliases[{key}]", str(value)))
+    seen_ids = {}
+    for group, entry in entries:
+        resolved = resolve_entries([entry], scrapers)
+        if not resolved:
+            warnings.append(f"unresolved scraper {entry!r} in {group}")
+            continue
+        scraper = resolved[0]
+        key = scraper.id.casefold()
+        if key in seen_ids:
+            warnings.append(
+                f"duplicate scraper id {scraper.id!r} referenced by "
+                f"{seen_ids[key]!r} and {group}")
+        else:
+            seen_ids[key] = group
+    return warnings
+
+
 def filename_domains(value: str) -> List[str]:
     return [match.group(1).lower() for match in DOMAIN_RE.finditer(value or "")]
 
@@ -699,17 +729,20 @@ def title_score(source: str, candidate: str) -> Tuple[float, List[str]]:
         return 0.0, []
     left_text = " ".join(left)
     right_text = " ".join(right)
-    if left_text == right_text:
-        return 1.0, ["exact title"]
-    if left_text in right_text or right_text in left_text:
-        return 0.9, ["title contained"]
     left_set, right_set = set(left), set(right)
     overlap = len(left_set & right_set) / max(1, len(left_set | right_set))
     ratio = difflib.SequenceMatcher(None, left_text, right_text).ratio()
-    score = max(overlap, ratio)
-    reasons = [f"title {score:.2f}"]
-    if overlap >= 0.6:
-        reasons.append("strong token overlap")
+    if left_text == right_text:
+        score = 1.0
+        reasons = ["exact title"]
+    elif left_text in right_text or right_text in left_text:
+        score = 0.9
+        reasons = ["title contained"]
+    else:
+        score = max(overlap, ratio)
+        reasons = [f"title {score:.2f}"]
+        if overlap >= 0.6:
+            reasons.append("strong token overlap")
 
     # Generic release/kink words must not create a "match" on their own.
     # Require at least one distinctive (longer, non-generic) source token to

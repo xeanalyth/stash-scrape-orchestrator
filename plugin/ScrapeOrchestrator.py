@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import json
 import os
-import random
 import re
 import shutil
 import signal
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -37,6 +37,11 @@ APPLIED_PATH = Path(os.environ.get(
     "SCRAPE_ORCHESTRATOR_APPLIED", HERE / "applied.json"))
 SKIPPED_PATH = Path(os.environ.get(
     "SCRAPE_ORCHESTRATOR_SKIPPED", HERE / "skipped.json"))
+QUEUE_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_QUEUE", HERE / "queue.json"))
+HISTORY_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_HISTORY", HERE / "apply-history.jsonl"))
+_CONFIG_WARNED = False
 
 
 class GracefulStop(Exception):
@@ -159,6 +164,14 @@ def mark_scene_status(scene_id: str, status: str) -> None:
         state["applied"] = sorted(applied)
         save_applied_ids(load_applied_ids() | {scene_id})
         save_skipped_ids(load_skipped_ids() - {scene_id})
+    if status in ("applied", "ignored"):
+        queue = load_queue()
+        queue["jobs"] = [
+            job for job in queue["jobs"]
+            if not (job.get("type") == "deepen"
+                    and str(job.get("sceneId") or "") == scene_id)
+        ]
+        save_queue(queue)
     elif status in ("skipped", "ignored"):
         save_skipped_ids(load_skipped_ids() | {scene_id})
     elif status == "pending":
@@ -289,6 +302,7 @@ def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -
         "studio": scene.get("studio"),
         "performers": performers,
         "tags": tags,
+        "image": scene.get("image") or "",
         "stash_ids": scene.get("stash_ids") or [],
         "organized": bool(scene.get("organized")),
     }
@@ -437,6 +451,11 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         if filename:
             title = core.title_from_path(filename)
         ignore_existing_urls = True
+    search_url = str(args.get("search_url") or "").strip()
+    if search_url and re.match(r"^https?://", search_url, re.I):
+        url = search_url
+        urls = [search_url]
+        ignore_existing_urls = True
     ignore_existing_urls = bool(args.get("ignore_existing_urls")) or filename_only
     all_urls = current.get("urls") or []
     if ignore_existing_urls:
@@ -453,6 +472,11 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         raise core.OrchestratorError("scene has no title or URL to scrape from")
 
     scrapers = core.list_scrapers(base_url)
+    global _CONFIG_WARNED
+    if not _CONFIG_WARNED:
+        _CONFIG_WARNED = True
+        for warning in core.config_warnings(config, scrapers):
+            log(f"config warning: {warning}")
     tiers = core.build_tiers(filename, url, scrapers, config, urls=urls)
     skip_scrapers = {
         str(value) for value in args.get("skip_scrapers") or [] if value
@@ -546,6 +570,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "ignore_existing_urls": ignore_existing_urls,
         "prefer_filename": bool(args.get("prefer_filename")),
         "search_title": search_title,
+        "search_url": search_url,
         "filename_only": filename_only,
         "filename_only_min_score": 0.10 if filename_only else None,
     }
@@ -581,6 +606,8 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             f"no stored preview for scene {scene_id}; run a scan first")
     stored = item["preview"]
     search_title = str(args.get("search_title") or "").strip()
+    search_url = str(args.get("search_url") or "").strip()
+    custom_search = bool(search_title or search_url)
     tried = {str(value) for value in stored.get("tried_scrapers") or []}
     if not tried:
         # Older scans did not record attempted scrapers; use the candidates
@@ -598,9 +625,12 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     current = get_scene(base_url, scene_id, timeout)
     deep_args = dict(args)
     deep_args["deepen"] = True
-    if search_title:
-        # A new query string means rerun every scraper from scratch.
-        deep_args["search_title"] = search_title
+    if custom_search:
+        # A new query string or URL means rerun every scraper from scratch.
+        if search_title:
+            deep_args["search_title"] = search_title
+        if search_url:
+            deep_args["search_url"] = search_url
         deep_args["skip_scrapers"] = []
         deep_args["ignore_existing_urls"] = True
         deep_args["prefer_filename"] = False
@@ -616,7 +646,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             deep_args["filename_only"] = True
     fresh = preview_scene(base_url, current, config, deep_args)
 
-    if search_title:
+    if custom_search:
         candidates = fresh.get("candidates") or []
         out = dict(stored)
         out.update({
@@ -631,6 +661,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             "prefer_filename": False,
             "filename_only": False,
             "search_title": search_title,
+            "search_url": search_url,
         })
         item["preview"] = out
         if item.get("status") in ("no_match", "error") and candidates:
@@ -638,7 +669,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         save_scan_state(state)
         log(
             f"deep search scene={scene_id} title={search_title!r} "
-            f"candidates={len(candidates)}"
+            f"url={search_url!r} candidates={len(candidates)}"
         )
         return {
             "scene_id": scene_id,
@@ -719,11 +750,13 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
             continue
 
     randomize = bool(args.get("random")) and not numeric_ids
-    pool_size = (
-        min(1000, max(limit * 20, 100))
-        if randomize or skip_existing_urls
-        else (limit if effective_scope == "all" and not numeric_ids
-              else min(500, limit * 5)))
+    if randomize:
+        pool_size = min(1000, max(limit * 3, 100)) if skip_existing_urls else limit
+    elif skip_existing_urls:
+        pool_size = min(1000, max(limit * 20, 100))
+    else:
+        pool_size = (limit if effective_scope == "all" and not numeric_ids
+                     else min(500, limit * 5))
     variables: Dict[str, Any] = {
         "page": 1,
         "per": pool_size,
@@ -743,10 +776,11 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
     scene_filter = (
         "scene_filter: { " + ", ".join(filter_parts) + " }"
         if filter_parts else "")
+    filter_sort = ', sort: "random"' if randomize else ""
     query = f"""
       query($page: Int!, $per: Int!{extra_vars}, $ids: [Int!]) {{
         findScenes(
-          filter: {{ page: $page, per_page: $per }}
+          filter: {{ page: $page, per_page: $per{filter_sort} }}
           {scene_filter}
           scene_ids: $ids
         ) {{
@@ -799,10 +833,7 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
         })
         if len(items) >= pool_size:
             break
-    if randomize and len(items) > limit:
-        items = random.sample(items, limit)
-    else:
-        items = items[:limit]
+    items = items[:limit]
     return {
         "items": items,
         "count": len(items),
@@ -923,6 +954,7 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
                     "error": f"{type(exc).__name__}: {exc}",
                 }
                 log(f"scan error scene={scene_id}: {exc}")
+                log(traceback.format_exc())
             processed = index + 1
             state["scanned"] = processed
             save_scan_state(state)
@@ -979,6 +1011,226 @@ def scan_stop(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
     return {"status": state.get("status", "stopped"),
             "scanned": state.get("scanned", 0),
             "total": state.get("total", 0)}
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def load_queue() -> Dict[str, Any]:
+    try:
+        with QUEUE_PATH.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {"pid": None, "jobs": []}
+    if isinstance(data, list):
+        return {"pid": None, "jobs": data}
+    if not isinstance(data, dict):
+        return {"pid": None, "jobs": []}
+    data.setdefault("pid", None)
+    data.setdefault("jobs", [])
+    return data
+
+
+def save_queue(data: Dict[str, Any]) -> None:
+    tmp = QUEUE_PATH.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False)
+    tmp.replace(QUEUE_PATH)
+
+
+def queue_enqueue(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    job = dict(args.get("job") or {})
+    job_type = str(job.get("type") or "")
+    if job_type not in ("apply", "deepen"):
+        raise core.OrchestratorError("queue job type must be apply or deepen")
+    scene_id = str(job.get("sceneId") or job.get("scene_id") or "")
+    if not scene_id:
+        raise core.OrchestratorError("queue job needs a scene id")
+    data = load_queue()
+    jobs = data["jobs"]
+    job.update({
+        "key": f"job-{int(time.time() * 1000)}-{len(jobs)}",
+        "type": job_type,
+        "sceneId": scene_id,
+        "label": str(job.get("label") or f"scene {scene_id}"),
+        "status": "queued",
+        "error": "",
+        "queued_at": _now(),
+        "started_at": "",
+        "finished_at": "",
+        "changes": {},
+        "payload": job.get("payload") or {},
+    })
+    jobs.append(job)
+    save_queue(data)
+    log(f"queue enqueue {job_type} scene={scene_id} key={job['key']}")
+    return {"job": job}
+
+
+def queue_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    return {"jobs": load_queue()["jobs"]}
+
+
+def queue_clear(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    statuses = {str(v) for v in args.get("statuses") or ["done"]}
+    data = load_queue()
+    before = len(data["jobs"])
+    data["jobs"] = [
+        job for job in data["jobs"] if job.get("status") not in statuses
+    ]
+    save_queue(data)
+    return {"removed": before - len(data["jobs"]), "statuses": sorted(statuses)}
+
+
+def queue_remove(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    scene_id = str(args.get("scene_id") or "")
+    types = {str(v) for v in args.get("types") or []}
+    data = load_queue()
+    before = len(data["jobs"])
+    data["jobs"] = [
+        job for job in data["jobs"]
+        if not (str(job.get("sceneId") or "") == scene_id
+                and (not types or job.get("type") in types))
+    ]
+    save_queue(data)
+    return {"removed": before - len(data["jobs"])}
+
+
+def queue_retry(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    key = str(args.get("key") or "")
+    data = load_queue()
+    for job in data["jobs"]:
+        if job.get("key") == key:
+            job["status"] = "queued"
+            job["error"] = ""
+            job["finished_at"] = ""
+            save_queue(data)
+            return {"job": job}
+    raise core.OrchestratorError(f"queue job {key} not found")
+
+
+def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    data = load_queue()
+    pid = data.get("pid")
+    if pid and pid_alive(pid) and int(pid) != os.getpid():
+        raise core.OrchestratorError("the apply queue is already running")
+    data["pid"] = os.getpid()
+    save_queue(data)
+    processed = 0
+    try:
+        while True:
+            data = load_queue()
+            job = next((item for item in data["jobs"]
+                        if item.get("status") == "queued"), None)
+            if not job:
+                break
+            job["status"] = "applying"
+            job["started_at"] = _now()
+            save_queue(data)
+            try:
+                if job.get("type") == "deepen":
+                    result = deepen(connection, job.get("payload") or {})
+                    job["changes"] = {
+                        "added": result.get("added") or [],
+                        "candidates": result.get("candidates") or 0,
+                    }
+                else:
+                    result = apply_selected(connection, job.get("payload") or {})
+                    mark_scene_status(str(job.get("sceneId")), "applied")
+                    job["changes"] = result.get("changes") or {}
+                job["status"] = "done"
+                job["finished_at"] = _now()
+            except GracefulStop:
+                job["status"] = "error"
+                job["error"] = "interrupted"
+                job["finished_at"] = _now()
+                data = load_queue()
+                for current in data["jobs"]:
+                    if current.get("key") == job.get("key"):
+                        current.update(job)
+                save_queue(data)
+                break
+            except Exception as exc:
+                job["status"] = "error"
+                job["error"] = f"{type(exc).__name__}: {exc}"
+                job["finished_at"] = _now()
+                log(f"queue job {job.get('key')} failed: {exc}")
+                log(traceback.format_exc())
+            data = load_queue()
+            for current in data["jobs"]:
+                if current.get("key") == job.get("key"):
+                    current.update(job)
+                    break
+            save_queue(data)
+            processed += 1
+    finally:
+        data = load_queue()
+        data["pid"] = None
+        save_queue(data)
+    return {"processed": processed}
+
+
+def append_apply_history(entry: Dict[str, Any]) -> None:
+    try:
+        with HISTORY_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        log(f"could not write apply history: {exc}")
+
+
+def apply_history(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    scene_id = str(args.get("scene_id") or "")
+    limit = max(1, min(int(args.get("limit") or 50), 500))
+    entries = []
+    try:
+        with HISTORY_PATH.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if scene_id and str(entry.get("scene_id")) != scene_id:
+                    continue
+                entries.append(entry)
+    except OSError:
+        pass
+    return {"entries": entries[-limit:]}
+
+
+def undo_apply(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    scene_id = str(args.get("scene_id") or "")
+    if not scene_id:
+        raise core.OrchestratorError("scene_id is required")
+    history = apply_history(connection, {"scene_id": scene_id, "limit": 500})
+    entries = history.get("entries") or []
+    if not entries:
+        raise core.OrchestratorError(f"no apply history for scene {scene_id}")
+    entry = entries[-1]
+    before = entry.get("before") or {}
+    update = {"id": scene_id}
+    for key in ("title", "code", "details", "date", "organized"):
+        update[key] = before.get(key)
+    update["urls"] = before.get("urls") or []
+    update["studio_id"] = before.get("studio_id")
+    update["performer_ids"] = before.get("performer_ids") or []
+    update["tag_ids"] = before.get("tag_ids") or []
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    base_url = stash_graphql_url(connection)
+    mutation = """
+      mutation($input: SceneUpdateInput!) {
+        sceneUpdate(input: $input) { id }
+      }
+    """
+    result = core.graphql(base_url, mutation, {"input": update}, timeout=timeout)
+    if result.get("errors"):
+        raise core.OrchestratorError(
+            "undo sceneUpdate failed: " + json.dumps(result["errors"]))
+    mark_scene_status(scene_id, "pending")
+    log(f"undo apply scene={scene_id} history={entry.get('ts')}")
+    return {"scene_id": scene_id, "update": update}
 
 
 def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1049,6 +1301,7 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
         "updated_at": state.get("updated_at"),
         "counts": counts,
         "items": pending,
+        "queue": load_queue()["jobs"],
     }
 
 
@@ -1108,7 +1361,7 @@ def reset_all(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
             and pid_alive(state.get("pid"))):
         raise core.OrchestratorError(
             "stop the scan before using Reset all")
-    for path in (SCAN_STATE_PATH, APPLIED_PATH, SKIPPED_PATH):
+    for path in (SCAN_STATE_PATH, APPLIED_PATH, SKIPPED_PATH, QUEUE_PATH):
         try:
             if path.exists():
                 shutil.copyfile(path, path.with_suffix(path.suffix + ".before-reset"))
@@ -1238,6 +1491,11 @@ def scene_existing(base_url: str, scene_id: str, timeout: float) -> Dict[str, Li
     query = """
       query($id: ID!) {
         findScene(id: $id) {
+          title
+          code
+          date
+          details
+          organized
           urls
           studio { id name }
           performers { id name }
@@ -1253,6 +1511,17 @@ def scene_existing(base_url: str, scene_id: str, timeout: float) -> Dict[str, Li
             if isinstance(t, dict) and t.get("id")]
     studio = scene.get("studio") or {}
     return {
+        "before": {
+            "title": scene.get("title") or "",
+            "code": scene.get("code") or "",
+            "date": scene.get("date"),
+            "details": scene.get("details") or "",
+            "organized": bool(scene.get("organized")),
+            "urls": [str(url) for url in scene.get("urls") or [] if url],
+            "studio_id": str(studio.get("id") or "") or None,
+            "performer_ids": [str(p["id"]) for p in performers],
+            "tag_ids": [str(t["id"]) for t in tags],
+        },
         "urls": [str(url) for url in scene.get("urls") or [] if url],
         "studio_id": str(studio.get("id") or ""),
         "studio_name": studio.get("name") or "",
@@ -1377,6 +1646,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             existing_cache.update(scene_existing(base_url, scene_id, timeout))
         return existing_cache
 
+    before = existing_ids().get("before") or {}
     update: Dict[str, Any] = {"id": scene_id}
     changes: Dict[str, Any] = {}
     if filename_only:
@@ -1628,6 +1898,18 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                 {"id": scene_id, "at": 5.0}, timeout=timeout)
         except Exception as exc:
             log(f"could not regenerate screenshot for scene={scene_id}: {exc}")
+    append_apply_history({
+        "ts": _now(),
+        "scene_id": scene_id,
+        "scraper": scraper_id,
+        "fields": sorted(fields),
+        "before": before,
+        "changes": changes,
+        "update": {
+            key: value for key, value in update.items()
+            if key not in ("cover_image",)
+        },
+    })
     log(
         f"applied scene={scene_id} scraper={scraper_id} "
         f"fields={sorted(fields)} changes={json.dumps(changes, ensure_ascii=False)}"
@@ -1678,6 +1960,22 @@ def main() -> int:
             answer(output=review_mark(connection, args))
         elif mode == "clear_completed":
             answer(output=clear_completed(connection, args))
+        elif mode == "queue_enqueue":
+            answer(output=queue_enqueue(connection, args))
+        elif mode == "queue_list":
+            answer(output=queue_list(connection, args))
+        elif mode == "queue_clear":
+            answer(output=queue_clear(connection, args))
+        elif mode == "queue_remove":
+            answer(output=queue_remove(connection, args))
+        elif mode == "queue_retry":
+            answer(output=queue_retry(connection, args))
+        elif mode == "queue_process":
+            answer(output=queue_process(connection, args))
+        elif mode == "apply_history":
+            answer(output=apply_history(connection, args))
+        elif mode == "undo_apply":
+            answer(output=undo_apply(connection, args))
         elif mode == "reset_all":
             answer(output=reset_all(connection, args))
         elif mode == "candidate_image":

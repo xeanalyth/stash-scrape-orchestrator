@@ -636,21 +636,43 @@
         return;
       }
       let cancelled = false;
-      runOperation({
-        mode: "candidate_image",
-        scraper: candidate.scraper,
-        title: preview.source_title,
-        url: candidate.source_url || preview.source_url,
-      }).then((data) => {
-        if (cancelled) return;
-        const src = data && data.image;
-        if (src) {
-          imageCache.current[key] = src;
-          setCandidateImage(src);
-        }
-      }).catch(() => {});
+      const fetchViaBackend = () => {
+        runOperation({
+          mode: "candidate_image",
+          scraper: candidate.scraper,
+          title: preview.source_title,
+          url: candidate.source_url || preview.source_url,
+        }).then((data) => {
+          if (cancelled) return;
+          const src = data && data.image;
+          if (src) {
+            imageCache.current[key] = src;
+            setCandidateImage(src);
+          }
+        }).catch(() => {});
+      };
+      const direct = String(candidate.image || "");
+      if (/^(https?:|data:)/i.test(direct)) {
+        const image = new Image();
+        image.onload = () => {
+          if (cancelled) return;
+          imageCache.current[key] = direct;
+          setCandidateImage(direct);
+        };
+        image.onerror = () => {
+          if (!cancelled) fetchViaBackend();
+        };
+        image.src = direct;
+        return () => {
+          cancelled = true;
+          image.onload = null;
+          image.onerror = null;
+        };
+      }
+      fetchViaBackend();
       return () => { cancelled = true; };
     }, [item && item.id, candidate && candidate.scraper,
+        candidate && candidate.image,
         candidate && candidate.source_url,
         preview && preview.source_url]);
 
@@ -893,27 +915,35 @@
   function BulkPage() {
     const [state, setState] = React.useState(null);
     const [error, setError] = React.useState("");
-    const [scope, setScope] = React.useState("unorganized");
-    const [folder, setFolder] = React.useState("/data/media/Adult/2026");
-    const [limit, setLimit] = React.useState(50);
-    const [deepScan, setDeepScan] = React.useState(false);
-    const [ignoreExistingMetadata, setIgnoreExistingMetadata] = React.useState(false);
-    const [filenameOnly, setFilenameOnly] = React.useState(false);
+    const savedForm = React.useMemo(() => {
+      try {
+        return JSON.parse(localStorage.getItem("scrape-orchestrator:form") || "{}");
+      } catch (_) {
+        return {};
+      }
+    }, []);
+    const [scope, setScope] = React.useState(savedForm.scope || "unorganized");
+    const [folder, setFolder] = React.useState(savedForm.folder || "/data/media/Adult/2026");
+    const [limit, setLimit] = React.useState(Number(savedForm.limit) || 50);
+    const [deepScan, setDeepScan] = React.useState(Boolean(savedForm.deepScan));
+    const [ignoreExistingMetadata, setIgnoreExistingMetadata] = React.useState(Boolean(savedForm.ignoreExistingMetadata));
+    const [filenameOnly, setFilenameOnly] = React.useState(Boolean(savedForm.filenameOnly));
     const [stopping, setStopping] = React.useState(false);
     const [index, setIndex] = React.useState(0);
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(0);
     const [rows, setRows] = React.useState([]);
     const [markOrganized, setMarkOrganized] = React.useState(false);
-    const [applyJobs, setApplyJobs] = React.useState([]);
-    const processingRef = React.useRef(false);
-    const jobSeq = React.useRef(0);
+    const queueBootRef = React.useRef(false);
+    const queueStartRef = React.useRef(0);
+    const queueRetryTimer = React.useRef(null);
     const [deleteOpen, setDeleteOpen] = React.useState(false);
     const [deleteFile, setDeleteFile] = React.useState(false);
     const [deleteGenerated, setDeleteGenerated] = React.useState(false);
     const [deleting, setDeleting] = React.useState(false);
     const [deleteError, setDeleteError] = React.useState("");
     const [searchTitle, setSearchTitle] = React.useState("");
+    const [searchUrl, setSearchUrl] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
     const [coverChoice, setCoverChoice] = React.useState("current");
     const [excludedPerformers, setExcludedPerformers] = React.useState([]);
@@ -923,6 +953,16 @@
     const [deleteTags, setDeleteTags] = React.useState([]);
     const [deleteUrls, setDeleteUrls] = React.useState([]);
     const imageCache = React.useRef({});
+
+    React.useEffect(() => {
+      try {
+        localStorage.setItem("scrape-orchestrator:form", JSON.stringify({
+          scope, folder, limit, deepScan, ignoreExistingMetadata, filenameOnly,
+        }));
+      } catch (_) {
+        // localStorage can be unavailable in private/sandboxed contexts.
+      }
+    }, [scope, folder, limit, deepScan, ignoreExistingMetadata, filenameOnly]);
 
     const refresh = async () => {
       try {
@@ -938,7 +978,12 @@
     React.useEffect(() => {
       refresh();
       const timer = setInterval(refresh, 2000);
-      return () => clearInterval(timer);
+      return () => {
+        clearInterval(timer);
+        if (queueRetryTimer.current) {
+          clearTimeout(queueRetryTimer.current);
+        }
+      };
     }, []);
 
     React.useEffect(() => {
@@ -948,11 +993,25 @@
       }
     }, [state && state.status]);
 
+    const applyJobs = (state && state.queue) || [];
     const pending = (state && state.items) || [];
     const completedItems = pending.filter((entry) =>
       entry.status === "applied" || entry.status === "ignored");
     const appliedCount = completedItems.filter(
       (entry) => entry.status === "applied").length;
+    const ignoredCount = completedItems.filter(
+      (entry) => entry.status === "ignored").length;
+    const [completedFilter, setCompletedFilter] = React.useState("all");
+    const [completedQuery, setCompletedQuery] = React.useState("");
+    const filteredCompleted = completedItems.filter((entry) => {
+      if (completedFilter !== "all" && entry.status !== completedFilter) {
+        return false;
+      }
+      const query = completedQuery.trim().toLowerCase();
+      if (!query) return true;
+      return (entry.file || entry.title || `scene ${entry.id}`)
+        .toLowerCase().includes(query);
+    });
     const visibleItems = pending.filter((entry) =>
       entry.status !== "applied" && entry.status !== "ignored"
       && !applyJobs.some((job) =>
@@ -1023,6 +1082,7 @@
       setDeleteOpen(false);
       setDeleteError("");
       setSearchTitle("");
+      setSearchUrl("");
       if (!item) return;
       let cancelled = false;
       runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
@@ -1157,9 +1217,7 @@
 
     const ignoreItem = async () => {
       if (!item) return;
-      const sceneId = item.id;
       await mark("ignored");
-      clearDigJobs(sceneId);
     };
 
     const clearCompleted = async (statuses) => {
@@ -1179,7 +1237,6 @@
         + "An in-flight apply will finish.")) {
         return;
       }
-      setApplyJobs([]);
       setError("");
       try {
         await runOperation({ mode: "reset_all" });
@@ -1189,21 +1246,33 @@
       }
     };
 
+    const focusReviewItem = (sceneId, latest) => {
+      const items = (latest && latest.items) || [];
+      const reviewable = items.filter((entry) =>
+        entry.status !== "applied" && entry.status !== "ignored");
+      const pos = reviewable.findIndex(
+        (entry) => String(entry.id) === String(sceneId));
+      if (pos >= 0) {
+        viewedIdRef.current = String(sceneId);
+        setIndex(pos);
+      }
+    };
+
     const restoreCompleted = async (sceneId) => {
       try {
         await runOperation({
           mode: "review_mark", scene_id: sceneId, status: "pending",
         });
-        const latest = await refresh();
-        const items = (latest && latest.items) || [];
-        const reviewable = items.filter((entry) =>
-          entry.status !== "applied" && entry.status !== "ignored");
-        const pos = reviewable.findIndex(
-          (entry) => String(entry.id) === String(sceneId));
-        if (pos >= 0) {
-          viewedIdRef.current = String(sceneId);
-          setIndex(pos);
-        }
+        focusReviewItem(sceneId, await refresh());
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const undoApply = async (sceneId) => {
+      try {
+        await runOperation({ mode: "undo_apply", scene_id: sceneId });
+        focusReviewItem(sceneId, await refresh());
       } catch (exc) {
         setError(String(exc && exc.message || exc));
       }
@@ -1229,7 +1298,28 @@
       }
     };
 
-    const apply = () => {
+    const startQueue = (force = false) => {
+      const now = Date.now();
+      const wait = 5000 - (now - queueStartRef.current);
+      if (!force && wait > 0) {
+        if (!queueRetryTimer.current) {
+          queueRetryTimer.current = setTimeout(() => {
+            queueRetryTimer.current = null;
+            startQueue(true);
+          }, wait);
+        }
+        return;
+      }
+      queueStartRef.current = now;
+      gql(
+        `mutation($p: ID!, $t: String!, $a: Map) {
+          runPluginTask(plugin_id: $p, task_name: $t, args_map: $a)
+        }`,
+        { p: PLUGIN_ID, t: "Process queue", a: { mode: "queue_process" } },
+      ).catch(() => {});
+    };
+
+    const apply = async () => {
       if (!candidate || !preview || !item || itemApplied) return;
       if (candidate.weak && !window.confirm(
         `Weak match: score ${Number(candidate.score || 0).toFixed(3)} is below `
@@ -1268,49 +1358,45 @@
       const targetCandidate = candidate;
       const targetPreview = preview;
       const label = target.file || target.title || `scene ${target.id}`;
-      const job = {
-        key: `job-${Date.now()}-${jobSeq.current++}`,
-        type: "apply",
-        sceneId: String(target.id),
-        label,
-        scraper: targetCandidate.scraper,
-        status: "queued",
-        error: "",
-        queuedAt: Date.now(),
-        payload: {
-          scraper: targetCandidate.scraper,
-          title: targetPreview.source_title,
-          url: targetCandidate.source_url || targetPreview.source_url,
-          fields,
-          organized: markOrganized,
-          excluded_performers: excludedPerformers,
-          excluded_tags: excludedTags,
-          exclude_studio: excludeStudio,
-          ignore_existing_urls: Boolean(
-            preview && preview.ignore_existing_urls),
-          filename_only: Boolean(preview && preview.filename_only),
-          add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
-          add_performers: Boolean(
-            (rows.find((row) => row.key === "performers") || {}).checked),
-          delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
-          delete_performers: deletePerformers
-            .map((person) => person.id).filter(Boolean),
-          delete_urls: deleteUrls,
-        },
-      };
-      setApplyJobs((jobs) => [...jobs, job]);
-      setError("");
-      // The item is hidden from the list as soon as its job is queued, so
-      // the current index naturally moves on to the next entry.
+      try {
+        await runOperation({
+          mode: "queue_enqueue",
+          job: {
+            type: "apply",
+            sceneId: String(target.id),
+            label,
+            scraper: targetCandidate.scraper,
+            payload: {
+              scene_id: String(target.id),
+              scraper: targetCandidate.scraper,
+              title: targetPreview.source_title,
+              url: targetCandidate.source_url || targetPreview.source_url,
+              fields,
+              organized: markOrganized,
+              excluded_performers: excludedPerformers,
+              excluded_tags: excludedTags,
+              exclude_studio: excludeStudio,
+              ignore_existing_urls: Boolean(
+                preview && preview.ignore_existing_urls),
+              filename_only: Boolean(preview && preview.filename_only),
+              add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
+              add_performers: Boolean(
+                (rows.find((row) => row.key === "performers") || {}).checked),
+              delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
+              delete_performers: deletePerformers
+                .map((person) => person.id).filter(Boolean),
+              delete_urls: deleteUrls,
+            },
+          },
+        });
+        startQueue();
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
     };
 
-    const clearDigJobs = (sceneId) => {
-      setApplyJobs((jobs) => jobs.filter((job) =>
-        !(job.type === "deepen"
-          && String(job.sceneId) === String(sceneId))));
-    };
-
-    const queueDeepen = (query) => {
+    const queueDeepen = async (query, url) => {
       if (!item || !current) return;
       const existing = applyJobs.find((job) =>
         job.type === "deepen"
@@ -1318,89 +1404,46 @@
         && (job.status === "queued" || job.status === "applying"));
       if (existing) return;
       const label = item.file || item.title || `scene ${item.id}`;
-      const job = {
-        key: `deepen-${Date.now()}-${jobSeq.current++}`,
-        type: "deepen",
-        sceneId: String(item.id),
-        label: query ? `Deep search: ${query}` : `Dig deeper: ${label}`,
-        status: "queued",
-        error: "",
-        queuedAt: Date.now(),
-        payload: query ? { search_title: query } : {},
-      };
-      setApplyJobs((jobs) => [...jobs, job]);
-      setError("");
+      try {
+        await runOperation({
+          mode: "queue_enqueue",
+          job: {
+            type: "deepen",
+            sceneId: String(item.id),
+            label: query
+              ? `Deep search: ${query}`
+              : url ? `Deep search URL: ${url}` : `Dig deeper: ${label}`,
+            payload: {
+              scene_id: String(item.id),
+              ...(query ? { search_title: query } : {}),
+              ...(url ? { search_url: url } : {}),
+            },
+          },
+        });
+        startQueue();
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
     };
 
-    const digDeeper = () => queueDeepen("");
+    const digDeeper = () => queueDeepen("", "");
 
     const deepSearch = () => {
       const query = searchTitle.trim();
-      if (!query) return;
-      queueDeepen(query);
+      const url = searchUrl.trim();
+      if (!query && !url) return;
+      queueDeepen(query, url);
     };
 
-    // One apply at a time, in the background.  The reviewer can keep
-    // queueing items while this runs.
+    // Start the durable queue when queued jobs are present after a reload.
     React.useEffect(() => {
-      if (processingRef.current) return;
-      const nextJob = applyJobs.find((job) => job.status === "queued");
-      if (!nextJob) return;
-      processingRef.current = true;
-      const update = (patch) => setApplyJobs((jobs) => jobs.map((job) =>
-        job.key === nextJob.key ? { ...job, ...patch } : job));
-      (async () => {
-        update({ status: "applying" });
-        try {
-          if (nextJob.type === "deepen") {
-            const result = await runOperation({
-              mode: "deepen",
-              scene_id: nextJob.sceneId,
-              ...(nextJob.payload || {}),
-            });
-            await refresh();
-            if (currentSceneIdRef.current === String(nextJob.sceneId)) {
-              const data = await runOperation({
-                mode: "review_get", scene_id: nextJob.sceneId,
-              });
-              setCurrent(data);
-            }
-            update({
-              status: "done",
-              changes: {
-                added: (result && result.added) || [],
-                candidates: (result && result.candidates) || 0,
-              },
-              finishedAt: Date.now(),
-            });
-          } else {
-            const result = await runOperation({
-              mode: "apply",
-              scene_id: nextJob.sceneId,
-              ...nextJob.payload,
-            });
-            await runOperation({
-              mode: "review_mark", scene_id: nextJob.sceneId, status: "applied",
-            });
-            await refresh();
-            clearDigJobs(nextJob.sceneId);
-            update({
-              status: "done",
-              changes: (result && result.changes) || {},
-              finishedAt: Date.now(),
-            });
-          }
-        } catch (exc) {
-          update({
-            status: "error",
-            error: String(exc && exc.message || exc),
-          });
-        } finally {
-          processingRef.current = false;
-          setApplyJobs((jobs) => jobs.slice());
-        }
-      })();
-    }, [applyJobs]);
+      if (queueBootRef.current) return;
+      if (applyJobs.some((job) => job.status === "queued")) {
+        queueBootRef.current = true;
+        startQueue();
+      }
+    }, [applyJobs.length]);
 
     const counts = (state && state.counts) || {};
     const progress = state && state.total
@@ -1967,13 +2010,28 @@
                                 border: `1px solid ${COLORS.line}`,
                                 background: COLORS.panel, color: COLORS.text,
                                 font: "13px/1.2 system-ui, sans-serif",
-                                minWidth: "260px",
+                                minWidth: "240px",
+                              },
+                            }),
+                            h("input", {
+                              type: "text", value: searchUrl,
+                              placeholder: "or paste a source URL…",
+                              onChange: (e) => setSearchUrl(e.target.value),
+                              onKeyDown: (e) => {
+                                if (e.key === "Enter") deepSearch();
+                              },
+                              style: {
+                                padding: "7px 9px", borderRadius: "8px",
+                                border: `1px solid ${COLORS.line}`,
+                                background: COLORS.panel, color: COLORS.text,
+                                font: "13px/1.2 system-ui, sans-serif",
+                                minWidth: "240px",
                               },
                             }),
                             h("button", {
                               type: "button", style: pageButton,
                               disabled: Boolean(currentDeepenJob) || !current
-                                || !searchTitle.trim(),
+                                || (!searchTitle.trim() && !searchUrl.trim()),
                               onClick: deepSearch,
                             }, "Deep search")),
                           h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
@@ -2075,12 +2133,26 @@
             justifyContent: "space-between", gap: "8px", marginBottom: "6px" },
         },
           h("div", { style: { fontWeight: 700 } }, "Background queue"),
-          h("button", {
-            type: "button",
-            style: { ...pageButton, padding: "3px 8px" },
-            onClick: () => setApplyJobs((jobs) =>
-              jobs.filter((job) => job.status !== "done")),
-          }, "Clear finished")),
+          h("div", { style: { display: "flex", gap: "6px" } },
+            h("button", {
+              type: "button",
+              style: { ...pageButton, padding: "3px 8px" },
+              onClick: () => startQueue(true),
+            }, "Process queue"),
+            h("button", {
+              type: "button",
+              style: { ...pageButton, padding: "3px 8px" },
+              onClick: async () => {
+                try {
+                  await runOperation({
+                    mode: "queue_clear", statuses: ["done"],
+                  });
+                  await refresh();
+                } catch (exc) {
+                  setError(String(exc && exc.message || exc));
+                }
+              },
+            }, "Clear finished"))),
         applyJobs.map((job) => h("div", {
           key: job.key,
           style: {
@@ -2131,6 +2203,20 @@
               textDecoration: "underline",
             },
           }, "Go to item"),
+          job.status === "error" && h("a", {
+            href: "#",
+            onClick: async (e) => {
+              e.preventDefault();
+              try {
+                await runOperation({ mode: "queue_retry", key: job.key });
+                startQueue();
+                await refresh();
+              } catch (exc) {
+                setError(String(exc && exc.message || exc));
+              }
+            },
+            style: { color: COLORS.accent, textDecoration: "underline" },
+          }, "Retry"),
           job.status === "error" && h("div", {
             style: { flexBasis: "100%", color: COLORS.error },
           }, job.error)))),
@@ -2144,11 +2230,53 @@
         },
           h("div", { style: { fontWeight: 700 } },
             `Completed (${completedItems.length})`),
-          appliedCount > 0 && h("button", {
-            type: "button", style: pageButton,
-            onClick: () => clearCompleted(["applied"]),
-          }, `Clear Applied (${appliedCount})`)),
-        completedItems.map((entry) => h("div", {
+          h("div", {
+            style: { display: "flex", gap: "6px", flexWrap: "wrap" },
+          },
+            h("button", {
+              type: "button",
+              style: { ...pageButton, padding: "3px 8px",
+                borderColor: completedFilter === "all"
+                  ? COLORS.accent : COLORS.line },
+              onClick: () => setCompletedFilter("all"),
+            }, `All (${completedItems.length})`),
+            h("button", {
+              type: "button",
+              style: { ...pageButton, padding: "3px 8px",
+                borderColor: completedFilter === "applied"
+                  ? COLORS.accent : COLORS.line },
+              onClick: () => setCompletedFilter("applied"),
+            }, `Applied (${appliedCount})`),
+            h("button", {
+              type: "button",
+              style: { ...pageButton, padding: "3px 8px",
+                borderColor: completedFilter === "ignored"
+                  ? COLORS.accent : COLORS.line },
+              onClick: () => setCompletedFilter("ignored"),
+            }, `Ignored (${ignoredCount})`),
+            appliedCount > 0 && h("button", {
+              type: "button", style: pageButton,
+              onClick: () => clearCompleted(["applied"]),
+            }, `Clear Applied (${appliedCount})`),
+            ignoredCount > 0 && h("button", {
+              type: "button", style: pageButton,
+              onClick: () => clearCompleted(["ignored"]),
+            }, `Clear Ignored (${ignoredCount})`))),
+        h("input", {
+          type: "text", value: completedQuery,
+          placeholder: "Filter completed…",
+          onChange: (e) => setCompletedQuery(e.target.value),
+          style: {
+            width: "100%", boxSizing: "border-box",
+            padding: "7px 9px", marginBottom: "8px",
+            borderRadius: "8px", border: `1px solid ${COLORS.line}`,
+            background: COLORS.panel, color: COLORS.text,
+            font: "13px/1.2 system-ui, sans-serif",
+          },
+        }),
+        filteredCompleted.length === 0 && h("div", { style: S.muted },
+          "No matching completed items."),
+        filteredCompleted.map((entry) => h("div", {
           key: entry.id,
           style: {
             display: "flex", alignItems: "center", gap: "8px",
@@ -2173,6 +2301,11 @@
               color: entry.status === "applied" ? COLORS.ok : COLORS.muted,
             },
           }, entry.status === "applied" ? "Applied" : "Ignored"),
+          entry.status === "applied" && h("button", {
+            type: "button",
+            style: { ...pageButton, padding: "3px 8px" },
+            onClick: () => undoApply(entry.id),
+          }, "Undo"),
           h("button", {
             type: "button",
             style: { ...pageButton, padding: "3px 8px" },

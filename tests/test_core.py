@@ -1,0 +1,81 @@
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugin"))
+
+import orchestrator_core as core  # noqa: E402
+
+
+def scraper(sid, name, supported=None):
+    return core.Scraper(sid, name, [], supported or ["NAME"])
+
+
+class TitleScoreTests(unittest.TestCase):
+    def test_wrong_performer_scores_low(self):
+        source = ("Busty Slave Is Tormented In A Suspension By Master "
+                  "With Penny Pa")
+        wrong = ("Tattooed little Latina slave Vanessa Vega is tight bound "
+                 "to wooden post with legs spreaded and gets pussy vibrated "
+                 "then fucked with dildo in suspension by master The Pope "
+                 "on hogtied")
+        score, reasons = core.title_score(source, wrong)
+        self.assertLessEqual(score, 0.35)
+        self.assertTrue(any("distinctive" in reason for reason in reasons))
+
+    def test_correct_performer_scores_high(self):
+        source = ("Busty Slave Is Tormented In A Suspension By Master "
+                  "With Penny Pa")
+        right = "Busty slave Penny Pax is tormented in a suspension by master"
+        score, _ = core.title_score(source, right)
+        self.assertGreaterEqual(score, 0.7)
+
+    def test_generic_words_do_not_match(self):
+        score, reasons = core.title_score(
+            "slave suspension master", "slave suspension master")
+        self.assertLessEqual(score, 0.65)
+
+
+class NameTests(unittest.TestCase):
+    def test_space_camel_case(self):
+        self.assertEqual(core.space_camel_case("JaneDoe"), "Jane Doe")
+        self.assertEqual(core.space_camel_case("AJApplegate"), "AJ Applegate")
+        self.assertEqual(core.space_camel_case("Jane Doe"), "Jane Doe")
+        self.assertEqual(core.space_camel_case("MILF"), "MILF")
+
+
+class ResolveEntryTests(unittest.TestCase):
+    def test_exact_id_wins_over_case_collision(self):
+        scrapers = [
+            scraper("xhamster", "xHamster"),
+            scraper("Xhamster", "xhamster"),
+        ]
+        resolved = core.resolve_entries(["xhamster"], scrapers)
+        self.assertEqual([s.id for s in resolved], ["xhamster"])
+        resolved = core.resolve_entries(["Xhamster"], scrapers)
+        self.assertEqual([s.id for s in resolved], ["Xhamster"])
+
+    def test_display_name_resolves(self):
+        scrapers = [scraper("pornhub", "Pornhub")]
+        resolved = core.resolve_entries(["Pornhub"], scrapers)
+        self.assertEqual([s.id for s in resolved], ["pornhub"])
+
+    def test_ambiguous_display_name_skipped(self):
+        scrapers = [
+            scraper("a", "Same Name"),
+            scraper("b", "Same Name"),
+        ]
+        self.assertEqual(core.resolve_entries(["Same Name"], scrapers), [])
+
+
+class ConfigWarningTests(unittest.TestCase):
+    def test_unresolved_reported(self):
+        scrapers = [scraper("pornhub", "Pornhub")]
+        config = {"priority": {"primary": ["pornhub", "missing"]}}
+        warnings = core.config_warnings(config, scrapers)
+        self.assertTrue(any("missing" in w for w in warnings))
+
+
+if __name__ == "__main__":
+    unittest.main()

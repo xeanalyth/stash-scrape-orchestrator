@@ -17,3 +17,9 @@ plugin/skipped.tmp
 
 # Local scene backups (may contain personal metadata)
 backups/
+
+# Durable plugin runtime files
+plugin/queue.json
+plugin/queue.tmp
+plugin/apply-history.jsonl
+plugin/*.before-reset

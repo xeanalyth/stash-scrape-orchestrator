@@ -17,3 +17,7 @@ tasks:
     description: "Runs a prioritised scrape scan in the background and stores previews for later review. Args: scope = missing|all; folder = path substring; limit = number of scenes; resume = 1 to continue an interrupted scan."
     defaultArgs:
       mode: scan
+  - name: Process queue
+    description: "Processes durable apply/dig jobs queued by the review UI."
+    defaultArgs:
+      mode: queue_process

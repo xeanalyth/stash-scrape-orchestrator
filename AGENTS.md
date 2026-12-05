@@ -97,6 +97,11 @@ All calls use `runPluginOperation` and an args map with `mode`:
 | `candidate_image` | Download one candidate image as a data URL. |
 | `deepen` | Re-scrape a stored scene past the first-pass early stop. |
 | `delete_scene` | Delete a scene through `sceneDestroy`; optional file/generated deletion. |
+| `queue_enqueue` | Persist an apply/dig job in `queue.json`. |
+| `queue_list` / `queue_clear` / `queue_remove` / `queue_retry` | Manage the durable job queue. |
+| `queue_process` | Task worker that processes queued apply/dig jobs. |
+| `apply_history` | Read the apply history for a scene. |
+| `undo_apply` | Restore the last before-snapshot for a scene and return it to review. |
 | `apply` | Scrape and write selected fields via `sceneUpdate`. |
 
 Important: `runPluginOperation` returns the plugin answer object directly
@@ -289,6 +294,29 @@ Apply returns a `changes` object:
 
 Collect Stash logs with the scraper project's log collector if needed:
 `/home/jared/scraper/tools/scraper_logs.py`.
+
+## Durable apply/dig queue
+
+Apply and dig jobs live in `plugin/queue.json`, not just in the browser.
+`queue_enqueue` adds a job; the **Process queue** Stash task calls
+`queue_process` and runs jobs one at a time. The UI polls `scan_status.queue`
+and starts the task after enqueueing (with a short throttle). Queued/running
+jobs survive a page refresh and are hidden from the active review list.
+
+## Apply history / undo
+
+Every plugin apply appends a line to `plugin/apply-history.jsonl` with:
+timestamp, scene id, scraper, fields, before snapshot, changes, and the update
+(cover excluded). Applied items in the Completed list have an **Undo** button
+that restores the last before-snapshot and returns the scene to review.
+Cover image restoration is not included because Stash does not expose the
+current cover URL on the Scene type.
+
+## Tests
+
+`python3 -m unittest discover -s tests` covers scoring, ID/name resolution,
+config warnings, CLI/core sync and the manifest hash. `tools/check.py` runs
+syntax checks, tests and the sync/hash checks without deploying.
 
 ## Cleanup convention
 
