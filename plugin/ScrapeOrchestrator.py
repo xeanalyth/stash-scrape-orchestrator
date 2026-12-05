@@ -395,9 +395,22 @@ def preview_scene(base_url: str, current: Dict[str, Any],
 
     title = scene_title(current)
     filename = scene_filename(current)
-    urls = current.get("urls") or []
-    public_urls = [value for value in urls if not core.is_local_url(value)]
-    url = str((public_urls or urls or [None])[0])
+    if args.get("prefer_filename") and filename:
+        # Existing titles can be wrong (from an earlier bad scrape); use the
+        # original filename as the search title instead.
+        title = core.title_from_path(filename)
+    ignore_existing_urls = bool(args.get("ignore_existing_urls"))
+    all_urls = current.get("urls") or []
+    if ignore_existing_urls:
+        # Treat a reset/mismatched scene as if it had no URL at all, so the
+        # match comes from the filename/title and not an old bad link.
+        urls = []
+        url = None
+    else:
+        urls = all_urls
+        public_urls = [value for value in urls if not core.is_local_url(value)]
+        # Never use a Jellyfin/local URL as the scrape source.
+        url = str(public_urls[0]) if public_urls else None
     if not title and not url:
         raise core.OrchestratorError("scene has no title or URL to scrape from")
 
@@ -475,6 +488,8 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "tried_scrapers": sorted(attempted | skip_scrapers),
         "stopped_tier": stopped_tier,
         "deepened": deepen,
+        "ignore_existing_urls": ignore_existing_urls,
+        "prefer_filename": bool(args.get("prefer_filename")),
     }
 
 
@@ -535,6 +550,10 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     deep_args = dict(args)
     deep_args["deepen"] = True
     deep_args["skip_scrapers"] = sorted(tried)
+    if stored.get("ignore_existing_urls"):
+        deep_args["ignore_existing_urls"] = True
+    if stored.get("prefer_filename"):
+        deep_args["prefer_filename"] = True
     fresh = preview_scene(base_url, current, config, deep_args)
 
     existing = {
@@ -1086,6 +1105,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         for value in args.get("excluded_tags") or []
     }
     exclude_studio = bool(args.get("exclude_studio"))
+    ignore_existing_urls = bool(args.get("ignore_existing_urls"))
     delete_performer_ids = {
         str(value) for value in args.get("delete_performers") or [] if value
     }
@@ -1187,6 +1207,10 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
 
     if "urls" in fields and scene.get("urls"):
         before = existing_ids()["urls"]
+        if ignore_existing_urls:
+            # Keep local/Jellyfin links, drop old external links that did not
+            # match this scene.
+            before = [value for value in before if core.is_local_url(value)]
         after = merge_values(before, scene["urls"])
         update["urls"] = after
         added = [value for value in after if value not in before]

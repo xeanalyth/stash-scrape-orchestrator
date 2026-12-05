@@ -901,6 +901,7 @@
     const [folder, setFolder] = React.useState("/data/media/Adult/2026");
     const [limit, setLimit] = React.useState(50);
     const [skipExistingUrls, setSkipExistingUrls] = React.useState(false);
+    const [ignoreExistingMetadata, setIgnoreExistingMetadata] = React.useState(false);
     const [stopping, setStopping] = React.useState(false);
     const [index, setIndex] = React.useState(0);
     const [current, setCurrent] = React.useState(null);
@@ -1090,6 +1091,8 @@
             a: {
               mode: "scan", scope, folder, limit: String(limit),
               skip_existing_urls: skipExistingUrls,
+              ignore_existing_urls: ignoreExistingMetadata,
+              prefer_filename: ignoreExistingMetadata,
             },
           },
         );
@@ -1200,6 +1203,8 @@
           excluded_performers: excludedPerformers,
           excluded_tags: excludedTags,
           exclude_studio: excludeStudio,
+          ignore_existing_urls: Boolean(
+            preview && preview.ignore_existing_urls),
           add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
           add_performers: Boolean(
             (rows.find((row) => row.key === "performers") || {}).checked),
@@ -1993,6 +1998,15 @@
               onChange: (e) => setSkipExistingUrls(e.target.checked),
             }),
             "Skip existing URLs"),
+          h("label", {
+            style: { display: "flex", gap: "6px", alignItems: "center",
+              marginBottom: "6px" },
+          },
+            h("input", {
+              type: "checkbox", checked: ignoreExistingMetadata,
+              onChange: (e) => setIgnoreExistingMetadata(e.target.checked),
+            }),
+            "Ignore existing metadata and URLs"),
           h("button", {
             type: "button",
             style: scanBusy
