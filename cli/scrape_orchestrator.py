@@ -81,7 +81,7 @@ SCENE_FIELDS = """
   tags { name }
   image
 """
-SCENE_FIELDS_WITH_IMAGE = SCENE_FIELDS + " image"
+SCENE_FIELDS_WITH_IMAGE = SCENE_FIELDS
 
 
 class OrchestratorError(RuntimeError):

@@ -1362,6 +1362,10 @@ def reset_all(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
             and pid_alive(state.get("pid"))):
         raise core.OrchestratorError(
             "stop the scan before using Reset all")
+    queue = load_queue()
+    if queue.get("pid") and pid_alive(queue.get("pid")):
+        raise core.OrchestratorError(
+            "wait for the apply queue to finish before using Reset all")
     for path in (SCAN_STATE_PATH, APPLIED_PATH, SKIPPED_PATH, QUEUE_PATH):
         try:
             if path.exists():
