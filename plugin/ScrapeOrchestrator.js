@@ -907,6 +907,7 @@
 
     const pending = (state && state.items) || [];
     const item = pending[index] || null;
+    const itemApplied = Boolean(item && item.status === "applied");
 
     React.useEffect(() => {
       if (index > Math.max(0, pending.length - 1)) {
@@ -1009,7 +1010,7 @@
     };
 
     const apply = () => {
-      if (!candidate || !preview || !item) return;
+      if (!candidate || !preview || !item || itemApplied) return;
       const fields = rows
         .filter((row) => row.checked
           || (row.key === "tags" && deleteTags.length)
@@ -1059,6 +1060,9 @@
           });
           await runOperation({ mode: "review_mark", scene_id: target.id, status: "applied" });
           await refresh();
+          // Applied items stay in the results marked done, so advance
+          // explicitly to the next reviewable entry.
+          setIndex((currentIndex) => Math.min(currentIndex + 1, pending.length - 1));
           const changes = (result && result.changes) || {};
           const parts = [];
           if (changes.title) parts.push("title");
@@ -1523,10 +1527,13 @@
                                 onClick: () => mark("skipped") }, "Skip this"),
                               h("button", { type: "button", style: applying
                                 ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" }
-                                : nothingToChange ? S.button : S.primary,
-                                disabled: applying,
+                                : itemApplied || nothingToChange ? S.button : S.primary,
+                                disabled: applying || itemApplied,
                                 onClick: apply },
-                                applying ? "Applying" : nothingToChange ? "Next" : "Apply selected & next"))))))
+                                applying ? "Applying"
+                                  : itemApplied ? "Already Applied"
+                                  : nothingToChange ? "Next"
+                                  : "Apply selected & next"))))))
                   : h("div", { style: S.muted }, "Loading preview…")))),
       applyStatus && h("div", {
         style: {
