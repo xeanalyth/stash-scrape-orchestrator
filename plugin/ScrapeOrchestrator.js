@@ -1155,9 +1155,11 @@
       }
     };
 
-    const ignoreItem = () => {
+    const ignoreItem = async () => {
       if (!item) return;
-      mark("ignored");
+      const sceneId = item.id;
+      await mark("ignored");
+      clearDigJobs(sceneId);
     };
 
     const clearCompleted = async (statuses) => {
@@ -1302,6 +1304,12 @@
       // the current index naturally moves on to the next entry.
     };
 
+    const clearDigJobs = (sceneId) => {
+      setApplyJobs((jobs) => jobs.filter((job) =>
+        !(job.type === "deepen"
+          && String(job.sceneId) === String(sceneId))));
+    };
+
     const queueDeepen = (query) => {
       if (!item || !current) return;
       const existing = applyJobs.find((job) =>
@@ -1375,6 +1383,7 @@
               mode: "review_mark", scene_id: nextJob.sceneId, status: "applied",
             });
             await refresh();
+            clearDigJobs(nextJob.sceneId);
             update({
               status: "done",
               changes: (result && result.changes) || {},
