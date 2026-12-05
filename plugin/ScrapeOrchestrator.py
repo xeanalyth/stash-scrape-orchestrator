@@ -1053,6 +1053,44 @@ def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
     }
 
 
+def clear_completed(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove completed items from the review list without touching Stash."""
+    statuses = {
+        str(value) for value in args.get("statuses") or ["applied", "ignored"]
+    }
+    state = load_scan_state()
+    if not state:
+        return {"removed": 0, "statuses": sorted(statuses)}
+    applied = applied_scene_ids(state)
+    skipped = load_skipped_ids()
+    removed = []
+    for scene_id in list(state.get("order") or []):
+        item = (state.get("items") or {}).get(scene_id)
+        if not item:
+            continue
+        status = item.get("status") or "unknown"
+        if str(scene_id) in applied:
+            status = "applied"
+        elif str(scene_id) in skipped:
+            status = "ignored"
+        if status not in statuses:
+            continue
+        state["items"].pop(scene_id, None)
+        removed.append({"id": scene_id, "status": status})
+    removed_ids = {entry["id"] for entry in removed}
+    state["order"] = [
+        scene_id for scene_id in state.get("order") or []
+        if scene_id not in removed_ids
+    ]
+    save_scan_state(state)
+    log(f"cleared completed statuses={sorted(statuses)} removed={len(removed)}")
+    return {
+        "removed": len(removed),
+        "statuses": sorted(statuses),
+        "items": removed,
+    }
+
+
 def review_mark(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     scene_id = str(args.get("scene_id") or "")
     status = str(args.get("status") or "pending")
@@ -1563,6 +1601,8 @@ def main() -> int:
             answer(output=review_get(connection, args))
         elif mode == "review_mark":
             answer(output=review_mark(connection, args))
+        elif mode == "clear_completed":
+            answer(output=clear_completed(connection, args))
         elif mode == "candidate_image":
             answer(output=candidate_image(connection, args))
         elif mode == "delete_scene":

@@ -951,6 +951,8 @@
     const pending = (state && state.items) || [];
     const completedItems = pending.filter((entry) =>
       entry.status === "applied" || entry.status === "ignored");
+    const appliedCount = completedItems.filter(
+      (entry) => entry.status === "applied").length;
     const visibleItems = pending.filter((entry) =>
       entry.status !== "applied" && entry.status !== "ignored"
       && !applyJobs.some((job) =>
@@ -1137,6 +1139,26 @@
     const ignoreItem = () => {
       if (!item) return;
       mark("ignored");
+    };
+
+    const clearCompleted = async (statuses) => {
+      try {
+        await runOperation({ mode: "clear_completed", statuses });
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const resetAll = () => {
+      if (!window.confirm(
+        "Clear queued jobs and all completed tasks? "
+        + "Pending review items stay. An in-flight apply will finish.")) {
+        return;
+      }
+      setApplyJobs([]);
+      setError("");
+      clearCompleted(["applied", "ignored"]);
     };
 
     const restoreCompleted = async (sceneId) => {
@@ -1631,15 +1653,26 @@
     };
 
     return h("div", { style: { padding: "18px", maxWidth: "1500px", margin: "0 auto" } },
-      h("div", { style: { marginBottom: "14px" } },
-        h("h2", { style: { margin: 0, color: COLORS.text } }, "Scrape Orchestrator"),
-        h("div", { style: S.muted }, "Prioritised scrapers with review before apply."),
-        h("div", { style: { ...S.muted, fontSize: "12px", marginTop: "4px" } },
-          state
-            ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${visibleItems.length} in review`
-              + (completedItems.length ? ` · ${completedItems.length} completed` : "")
-            : "Reading scan state…"),
-        error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
+      h("div", {
+        style: {
+          display: "flex", alignItems: "flex-start",
+          justifyContent: "space-between", gap: "10px",
+          flexWrap: "wrap", marginBottom: "14px",
+        },
+      },
+        h("div", null,
+          h("h2", { style: { margin: 0, color: COLORS.text } }, "Scrape Orchestrator"),
+          h("div", { style: S.muted }, "Prioritised scrapers with review before apply."),
+          h("div", { style: { ...S.muted, fontSize: "12px", marginTop: "4px" } },
+            state
+              ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${visibleItems.length} in review`
+                + (completedItems.length ? ` · ${completedItems.length} completed` : "")
+              : "Reading scan state…"),
+          error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
+        h("button", {
+          type: "button", style: dangerButton,
+          onClick: resetAll,
+        }, "Reset all")),
 
       state && state.status !== "none" && h("section", { style: card },
         h("div", { style: { display: "flex", gap: "14px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } },
@@ -2067,8 +2100,19 @@
             style: { flexBasis: "100%", color: COLORS.error },
           }, job.error)))),
       completedItems.length > 0 && h("section", { style: card },
-        h("div", { style: { fontWeight: 700, marginBottom: "10px" } },
-          `Completed (${completedItems.length})`),
+        h("div", {
+          style: {
+            display: "flex", justifyContent: "space-between",
+            alignItems: "center", gap: "8px", flexWrap: "wrap",
+            marginBottom: "10px",
+          },
+        },
+          h("div", { style: { fontWeight: 700 } },
+            `Completed (${completedItems.length})`),
+          appliedCount > 0 && h("button", {
+            type: "button", style: pageButton,
+            onClick: () => clearCompleted(["applied"]),
+          }, `Clear Applied (${appliedCount})`)),
         completedItems.map((entry) => h("div", {
           key: entry.id,
           style: {
