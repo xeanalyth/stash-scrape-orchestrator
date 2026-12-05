@@ -1398,7 +1398,7 @@
         h("div", { style: S.muted }, "Prioritised scrapers with review before apply."),
         h("div", { style: { ...S.muted, fontSize: "12px", marginTop: "4px" } },
           state
-            ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${pending.length} pending`
+            ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${pending.length} in review`
             : "Reading scan state…"),
         error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
 
