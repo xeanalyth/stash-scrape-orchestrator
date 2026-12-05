@@ -81,6 +81,7 @@ def load_scan_state() -> Dict[str, Any]:
 
 
 def save_scan_state(state: Dict[str, Any]) -> None:
+    state.setdefault("schema_version", 2)
     disk = load_scan_state()
     merged = {str(value) for value in state.get("applied") or []}
     merged |= {str(value) for value in disk.get("applied") or []}
