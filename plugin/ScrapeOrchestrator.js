@@ -1973,14 +1973,7 @@
     main.textContent = "Scrape Orchestrator";
     main.title = "Scan scenes in the background and review scrape previews";
     main.addEventListener("click", open);
-    const bulk = document.createElement("button");
-    bulk.type = "button";
-    bulk.className = "btn btn-secondary scrape-orchestrator-bulk-entry";
-    bulk.textContent = "Bulk scrape review";
-    bulk.title = "Review background scan results one scene at a time";
-    bulk.addEventListener("click", open);
     group.appendChild(main);
-    group.appendChild(bulk);
     bar.appendChild(group);
   }
   ensureToolbarEntry();
