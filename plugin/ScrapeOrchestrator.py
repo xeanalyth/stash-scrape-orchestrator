@@ -683,7 +683,7 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     so reopening the review later resumes from the saved state.
     """
     existing = load_scan_state()
-    if (existing.get("status") == "running"
+    if (existing.get("status") in ("running", "stopping")
             and existing.get("pid") != os.getpid()
             and pid_alive(existing.get("pid"))):
         raise core.OrchestratorError(
