@@ -323,8 +323,12 @@
       onClick,
       style: active ? { ...S.candidate, ...S.candidateActive } : S.candidate,
     },
-      h("span", { style: { minWidth: "46px", fontWeight: 600, color: COLORS.accent } },
+      h("span", { style: { minWidth: "46px", fontWeight: 600,
+        color: candidate.weak ? COLORS.error : COLORS.accent } },
         Number(candidate.score || 0).toFixed(3)),
+      candidate.weak && h("span", {
+        style: { color: COLORS.error, fontSize: "10px", fontWeight: 700 },
+      }, "WEAK"),
       h("span", { style: { minWidth: "124px", color: COLORS.muted } }, candidate.scraper),
       h("span", { style: { flex: 1, minWidth: 0 } },
         h("div", null, title),
@@ -402,6 +406,11 @@
 
     const apply = async () => {
       if (!candidate || !preview) return;
+      if (candidate.weak && !window.confirm(
+        `Weak match: score ${Number(candidate.score || 0).toFixed(3)} is below `
+        + `${candidate.required_score || "the"} threshold. Apply anyway?`)) {
+        return;
+      }
       const fields = rows.filter((row) => row.checked).map((row) => row.key);
       if (coverChoice === "scraper") fields.push("cover");
       if (!fields.length && !markOrganized) {
@@ -499,6 +508,18 @@
                     ),
                     h("div", { style: { ...S.muted, marginBottom: "10px" } },
                       candidate.reason || ""),
+                    candidate.weak && h("div", {
+                      style: { color: COLORS.error, fontWeight: 600,
+                        marginBottom: "10px" },
+                    }, `Weak match — score ${Number(candidate.score || 0).toFixed(3)}`
+                      + ` is below ${candidate.required_score || "the"} threshold.`
+                      + " Verify before applying."),
+                    candidate.weak && h("div", {
+                      style: { color: COLORS.error, fontWeight: 600,
+                        marginBottom: "10px" },
+                    }, `Weak match — score ${Number(candidate.score || 0).toFixed(3)}`
+                      + ` is below ${candidate.required_score || "the"} threshold.`
+                      + " Verify before applying."),
                     h(DiffTable, { rows, setRows }),
                     h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
                       h("label", { style: { display: "flex", gap: "6px", alignItems: "center", ...S.muted } },
@@ -682,6 +703,11 @@
 
     const apply = async () => {
       if (!candidate || !preview || !item) return;
+      if (candidate.weak && !window.confirm(
+        `Weak match: score ${Number(candidate.score || 0).toFixed(3)} is below `
+        + `${candidate.required_score || "the"} threshold. Apply anyway?`)) {
+        return;
+      }
       const fields = rows.filter((row) => row.checked).map((row) => row.key);
       if (coverChoice === "scraper" && !fields.includes("cover")) {
         fields.push("cover");
@@ -1121,6 +1147,11 @@
 
     const apply = () => {
       if (!candidate || !preview || !item || itemApplied) return;
+      if (candidate.weak && !window.confirm(
+        `Weak match: score ${Number(candidate.score || 0).toFixed(3)} is below `
+        + `${candidate.required_score || "the"} threshold. Apply anyway?`)) {
+        return;
+      }
       const existingJob = applyJobs.find((job) =>
         job.type === "apply"
         && String(job.sceneId) === String(item.id)
@@ -1640,7 +1671,13 @@
                           h("div", { style: { ...S.muted, marginTop: "4px" } },
                             [candidate.date, candidate.studio && candidate.studio.name].filter(Boolean).join(" · ")),
                           candidate.details && h("div", { style: { marginTop: "6px", maxHeight: "110px", overflow: "auto" } }, candidate.details),
-                          candidate.reason && h("div", { style: { ...S.muted, marginTop: "6px" } }, candidate.reason)),
+                          candidate.reason && h("div", { style: { ...S.muted, marginTop: "6px" } }, candidate.reason),
+                          candidate.weak && h("div", {
+                            style: { color: COLORS.error, fontWeight: 600,
+                              marginTop: "6px" },
+                          }, `Weak match — score ${Number(candidate.score || 0).toFixed(3)}`
+                            + ` is below ${candidate.required_score || "the"} threshold.`
+                            + " Verify before applying.")),
                         (preview.candidates || []).map((cand, i) =>
                           h(CandidateButton, {
                             key: `${cand.scraper}-${i}`,

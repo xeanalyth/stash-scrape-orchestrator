@@ -169,6 +169,18 @@ and advances.
 Tiers: source (filename/URL) → search hints (only when no source) → primary →
 secondary → fallback.
 
+### Match quality / weak candidates
+
+- `title_score` requires at least one **distinctive** source token (long,
+  non-generic, non-numeric) to appear in the candidate. Generic release/kink
+  vocabulary (slave, suspension, master, bondage, fucking, etc.) cannot make a
+  match on its own.
+- A source URL match uses `min_score`. Filename/title-only matches must clear
+  `min_score + 0.10`.
+- Candidates below the applicable threshold are `weak`. If any strong
+  candidate exists, weak ones are hidden. If none exist, only the single best
+  weak candidate is returned, marked **WEAK**, and apply asks for confirmation.
+
 ### Multi-URL scenes
 
 `build_tiers` considers every scene URL. Each matching scraper carries the

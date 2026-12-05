@@ -597,6 +597,32 @@ def clean_title(value: str) -> str:
     return " ".join(text.split()).strip()
 
 
+GENERIC_TITLE_TOKENS = {
+    # stopwords
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "for",
+    "from", "he", "her", "his", "i", "in", "is", "it", "its", "my", "of",
+    "on", "or", "our", "she", "that", "the", "their", "them", "they", "this",
+    "to", "was", "we", "were", "with", "you", "your",
+    # generic release/porn words
+    "amateur", "anal", "ass", "babe", "babes", "big", "bitch", "blowjob",
+    "body", "clip", "clips", "cock", "cum", "cumming", "cumshot", "dick",
+    "episode", "fuck", "fucked", "fucking", "full", "girl", "girls", "guy",
+    "guys", "hard", "hardcore", "hd", "horny", "hot", "huge", "man", "men",
+    "milf", "naked", "natural", "nude", "oral", "part", "porn", "porno",
+    "pussy", "scene", "scenes", "semen", "sex", "sexy", "slut", "sluts",
+    "small", "soft", "sperm", "teen", "teenage", "tits", "video", "videos",
+    "woman", "women", "xxx",
+    # generic BDSM/kink words
+    "bdsm", "bizarre", "bondage", "bound", "cage", "cane", "clamps",
+    "clothespins", "collar", "discipline", "domination", "dominant",
+    "dungeon", "fetish", "gagging", "hogtie", "hogtied", "kink", "leash",
+    "master", "metal", "mistress", "pain", "restrain", "restrained", "rope",
+    "rough", "slave", "spanking", "strapped", "straps", "sub", "submission",
+    "submissive", "suspension", "tied", "torment", "tormented", "toy", "toys",
+    "whip", "whips",
+}
+
+
 def title_tokens(value: str) -> List[str]:
     return [token for token in normalize_name(clean_title(value)).split()
             if len(token) > 1]
@@ -620,6 +646,35 @@ def title_score(source: str, candidate: str) -> Tuple[float, List[str]]:
     reasons = [f"title {score:.2f}"]
     if overlap >= 0.6:
         reasons.append("strong token overlap")
+
+    # Generic release/kink words must not create a "match" on their own.
+    # Require at least one distinctive (longer, non-generic) source token to
+    # appear in the candidate. This is what stops an XNXX "suspension/slave"
+    # search from matching a different performer's scene.
+    distinctive = sorted({
+        token for token in left_set
+        if len(token) >= 4 and token not in GENERIC_TITLE_TOKENS
+        and not token.isdigit()
+    })
+    if distinctive:
+        matched = [token for token in distinctive if token in right_set]
+        if not matched:
+            reasons.append(
+                "distinctive tokens missing: " + ", ".join(distinctive[:4]))
+            return min(round(score, 3), 0.35), reasons
+        coverage = len(matched) / len(distinctive)
+        if coverage < 0.5:
+            score *= 0.75
+            reasons.append(
+                f"distinctive token coverage {coverage:.2f}: "
+                + ", ".join(matched))
+        else:
+            reasons.append("distinctive tokens matched")
+    else:
+        # Nothing distinctive in the source (mostly generic words): do not
+        # let a high generic-word overlap look like a strong match.
+        score = min(score, 0.65)
+        reasons.append("no distinctive source tokens")
     return round(score, 3), reasons
 
 
@@ -636,9 +691,12 @@ def scene_completeness(scene: Dict[str, Any]) -> float:
 
 
 def score_scene(source_title: str, source_url: Optional[str],
-                scene: Dict[str, Any]) -> Tuple[float, float, List[str]]:
+                scene: Dict[str, Any],
+                url_matched: bool = False) -> Tuple[float, float, List[str]]:
     title = str(scene.get("title") or "")
     title_value, reasons = title_score(source_title, title)
+    reasons.append("source URL matched" if url_matched
+                   else "filename/title match only")
     if title_value < 0.25:
         return round(title_value * 0.4, 3), title_value, reasons + ["title mismatch"]
 
@@ -971,7 +1029,8 @@ def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
             base_url, candidate.scraper.id, title, target_url, timeout)
         if not scene:
             return Scored(candidate, {}, 0.0, 0.0, [], seconds, error)
-        score, title_value, reasons = score_scene(title, target_url, scene)
+        score, title_value, reasons = score_scene(
+            title, target_url, scene, url_matched=bool(candidate.url))
         return Scored(candidate, scene, score, title_value, reasons, seconds)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:

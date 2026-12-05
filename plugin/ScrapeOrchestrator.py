@@ -275,6 +275,7 @@ def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -
             "seconds": round(scored.seconds, 3),
             "error": scored.error,
             "source_url": scored.candidate.url or "",
+            "url_match": bool(scored.candidate.url),
         })
     return data
 
@@ -433,22 +434,39 @@ def preview_scene(base_url: str, current: Dict[str, Any],
 
     apply_config = config.get("apply") or {}
     match_cache: Dict[tuple, Any] = {}
-    candidates = []
+    provisional = []
     for item in all_scored:
         if not item.scene:
             continue
         candidate = compact_scene(item.scene, item)
         annotate_candidate(base_url, candidate, apply_config, timeout, match_cache)
-        candidates.append(candidate)
-        if len(candidates) >= 16:
+        # A URL-matched source can pass at min_score. Filename/title-only
+        # matches must be clearly better; generic-word overlap is not enough.
+        threshold = (min_score if candidate.get("url_match")
+                     else min_score + 0.10)
+        candidate["weak"] = float(candidate.get("score") or 0) < threshold
+        candidate["required_score"] = round(threshold, 3)
+        provisional.append(candidate)
+        if len(provisional) >= 16:
             break
+    provisional.sort(
+        key=lambda value: float(value.get("score") or 0), reverse=True)
+    strong = [value for value in provisional if not value.get("weak")]
+    # If anything looks reliable, do not present weak matches as normal
+    # choices. If nothing is reliable, expose the single best weak result so
+    # it can still be inspected (and only applied with confirmation).
+    candidates = strong if strong else provisional[:1]
+    hidden_weak = len(provisional) - len(candidates)
+    if hidden_weak:
+        log(f"preview scene={scene_id} hid {hidden_weak} weak candidate(s)")
     return {
         "scene": compact_scene(current),
         "source_title": title,
         "source_url": url,
         "min_score": min_score,
-        "best_scraper": best.candidate.scraper.id if best else None,
+        "best_scraper": (candidates[0].get("scraper") if candidates else None),
         "candidates": candidates,
+        "hidden_weak": hidden_weak,
         "tried_scrapers": sorted(attempted | skip_scrapers),
         "stopped_tier": stopped_tier,
         "deepened": deepen,
