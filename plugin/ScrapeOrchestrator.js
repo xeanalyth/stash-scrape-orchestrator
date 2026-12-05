@@ -1188,7 +1188,19 @@
                 kind: person.exists ? "match" : "create",
                 detail: person.source === "tag" ? "from tag" : "performer",
                 excluded: excludedPerformers.includes(person.name),
-                onClick: () => toggleValue(person.name, excludedPerformers, setExcludedPerformers),
+                onClick: () => {
+                  const next = excludedPerformers.includes(person.name)
+                    ? excludedPerformers.filter((name) => name !== person.name)
+                    : [...excludedPerformers, person.name];
+                  setExcludedPerformers(next);
+                  const remaining = newPeople.filter(
+                    (entry) => !next.includes(entry.name));
+                  setRows((currentRows) => currentRows.map((row) =>
+                    row.key === "performers"
+                      ? { ...row, checked: remaining.length > 0
+                          || deletePerformers.length > 0 }
+                      : row));
+                },
               }))));
       }
       if (row.key === "tags" && candidate && (candidate.tag_matches || []).length) {
@@ -1220,7 +1232,19 @@
                 kind: "new",
                 detail: tag.name,
                 excluded: excludedTags.includes(tag.name),
-                onClick: () => toggleValue(tag.name, excludedTags, setExcludedTags),
+                onClick: () => {
+                  const next = excludedTags.includes(tag.name)
+                    ? excludedTags.filter((name) => name !== tag.name)
+                    : [...excludedTags, tag.name];
+                  setExcludedTags(next);
+                  const remaining = newTags.filter(
+                    (entry) => !next.includes(entry.name));
+                  setRows((currentRows) => currentRows.map((row) =>
+                    row.key === "tags"
+                      ? { ...row, checked: remaining.length > 0
+                          || deleteTags.length > 0 }
+                      : row));
+                },
               }))));
       }
       return row.proposed || "—";
