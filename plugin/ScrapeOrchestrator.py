@@ -814,8 +814,14 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     config = core.load_config(CONFIG_PATH)
     timeout = float((config.get("orchestrator") or {}).get(
         "timeout_seconds", 45))
-    scan_args = dict(args)
-    scan_args.setdefault("random", True)
+    # Resume uses the existing order, not a fresh random sample.
+    scan_args = dict(existing.get("last_args") or {})
+    scan_args.update(args)
+    if args.get("resume") and existing.get("order"):
+        scan_args["scene_ids"] = list(existing["order"])
+        scan_args["random"] = False
+    else:
+        scan_args.setdefault("random", True)
     listed = bulk_list(connection, scan_args)
     item_rows = [row for row in listed.get("items") or []
                  if str(row.get("id")) not in applied]
@@ -835,6 +841,10 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         "total": len(order),
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "applied": sorted(applied),
+        "last_args": {
+            key: value for key, value in scan_args.items()
+            if key not in ("mode", "resume", "scene_ids", "random")
+        },
     })
     state.setdefault("items", {})
     state.setdefault("order", [])

@@ -1115,6 +1115,25 @@
       }
     };
 
+    const resume = async () => {
+      setError("");
+      try {
+        await gql(
+          `mutation($p: ID!, $t: String!, $a: Map) {
+            runPluginTask(plugin_id: $p, task_name: $t, args_map: $a)
+          }`,
+          {
+            p: PLUGIN_ID,
+            t: "Scan scenes",
+            a: { mode: "scan", resume: 1 },
+          },
+        );
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
     const mark = async (status) => {
       if (!item) return;
       try {
@@ -2199,6 +2218,12 @@
               onChange: (e) => setFilenameOnly(e.target.checked),
             }),
             "Use filename ONLY"),
+          h("button", {
+            type: "button", style: pageButton,
+            disabled: scanBusy || !state || state.status === "none",
+            onClick: resume,
+            title: "Continue the previous scan order, skipping finished scenes",
+          }, "Resume last scan"),
           h("button", {
             type: "button",
             style: scanBusy
