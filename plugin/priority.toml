@@ -18,11 +18,11 @@ primary = [
   "pornhub",
   "xnxx-script",
   "xvideos",
+  "xhamster",
 ]
 
 # Collection scrapers for sites that show up often in the media folders.
 secondary = [
-  "xhamster",
   "fuxxx-script",
   "01tube-script",
   "iceporn",
