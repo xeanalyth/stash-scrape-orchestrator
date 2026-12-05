@@ -413,6 +413,8 @@ def config_warnings(config: Dict[str, Any],
             warnings.append(f"unresolved scraper {entry!r} in {group}")
             continue
         scraper = resolved[0]
+        if group not in ("primary", "secondary"):
+            continue
         key = scraper.id.casefold()
         if key in seen_ids:
             warnings.append(
