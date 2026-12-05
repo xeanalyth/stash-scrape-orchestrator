@@ -1150,15 +1150,22 @@
       }
     };
 
-    const resetAll = () => {
+    const resetAll = async () => {
       if (!window.confirm(
-        "Clear queued jobs and all completed tasks? "
-        + "Pending review items stay. An in-flight apply will finish.")) {
+        "Reset the entire review state?\n\n"
+        + "This clears the current review list, all completed tasks, "
+        + "the job queue, and applied/ignored history.\n\n"
+        + "An in-flight apply will finish.")) {
         return;
       }
       setApplyJobs([]);
       setError("");
-      clearCompleted(["applied", "ignored"]);
+      try {
+        await runOperation({ mode: "reset_all" });
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
     };
 
     const restoreCompleted = async (sceneId) => {

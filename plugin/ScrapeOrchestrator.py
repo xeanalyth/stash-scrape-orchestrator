@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import shutil
 import signal
 import sys
 import time
@@ -1053,6 +1054,25 @@ def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
     }
 
 
+def reset_all(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Clear the entire review state: items, applied and ignored history."""
+    state = load_scan_state()
+    if (state.get("status") in ("running", "stopping")
+            and pid_alive(state.get("pid"))):
+        raise core.OrchestratorError(
+            "stop the scan before using Reset all")
+    for path in (SCAN_STATE_PATH, APPLIED_PATH, SKIPPED_PATH):
+        try:
+            if path.exists():
+                shutil.copyfile(path, path.with_suffix(path.suffix + ".before-reset"))
+                path.unlink()
+        except OSError as exc:
+            log(f"could not reset {path}: {exc}")
+            raise core.OrchestratorError(f"could not reset review state: {exc}")
+    log("reset all review state")
+    return {"reset": True}
+
+
 def clear_completed(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     """Remove completed items from the review list without touching Stash."""
     statuses = {
@@ -1603,6 +1623,8 @@ def main() -> int:
             answer(output=review_mark(connection, args))
         elif mode == "clear_completed":
             answer(output=clear_completed(connection, args))
+        elif mode == "reset_all":
+            answer(output=reset_all(connection, args))
         elif mode == "candidate_image":
             answer(output=candidate_image(connection, args))
         elif mode == "delete_scene":
