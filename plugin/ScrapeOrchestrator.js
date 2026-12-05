@@ -610,7 +610,7 @@
 
     React.useEffect(() => {
       setCandidateImage("");
-      setCoverChoice("current");
+      setCoverChoice(preview && preview.filename_only ? "scraper" : "current");
       setExcludedPerformers([]);
       setExcludedTags([]);
       setExcludeStudio(false);
@@ -1036,6 +1036,9 @@
 
     React.useEffect(() => {
       setCandidateImage("");
+      // A filename-only review replaces the old metadata, so default to the
+      // new scraped thumbnail instead of the existing scene cover.
+      setCoverChoice(preview && preview.filename_only ? "scraper" : "current");
       if (!item || !candidate || !preview) return;
       const key = `${item.id}:${candidate.scraper}`;
       if (imageCache.current[key]) {
