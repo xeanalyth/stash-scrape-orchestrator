@@ -910,7 +910,11 @@
     }, []);
 
     const pending = (state && state.items) || [];
-    const item = pending[index] || null;
+    const visibleItems = pending.filter((entry) => !applyJobs.some((job) =>
+      job.type === "apply"
+      && String(job.sceneId) === String(entry.id)
+      && (job.status === "queued" || job.status === "applying")));
+    const item = visibleItems[index] || null;
     const itemApplied = Boolean(item && item.status === "applied");
     const currentJob = item && applyJobs.find((job) =>
       job.type === "apply"
@@ -924,9 +928,9 @@
     currentSceneIdRef.current = item ? String(item.id) : null;
     const viewedIdRef = React.useRef(null);
     const goToIndex = (nextIndex) => {
-      if (!pending.length) return;
-      const bounded = Math.max(0, Math.min(nextIndex, pending.length - 1));
-      const entry = pending[bounded];
+      if (!visibleItems.length) return;
+      const bounded = Math.max(0, Math.min(nextIndex, visibleItems.length - 1));
+      const entry = visibleItems[bounded];
       viewedIdRef.current = entry ? String(entry.id) : null;
       setIndex(bounded);
     };
@@ -935,35 +939,35 @@
         String(job.sceneId) === String(entry.id)
         && (job.status === "queued" || job.status === "applying")));
     let nextUnactionedIndex = null;
-    for (let pos = index + 1; pos < pending.length; pos += 1) {
-      if (!isActionedItem(pending[pos])) {
+    for (let pos = index + 1; pos < visibleItems.length; pos += 1) {
+      if (!isActionedItem(visibleItems[pos])) {
         nextUnactionedIndex = pos;
         break;
       }
     }
-    const isLastItem = pending.length > 0 && index >= pending.length - 1;
+    const isLastItem = visibleItems.length > 0 && index >= visibleItems.length - 1;
 
-    const pendingKey = pending.map((entry) => entry.id).join(",");
+    const visibleItemsKey = visibleItems.map((entry) => entry.id).join(",");
     React.useEffect(() => {
-      if (!pending.length) {
+      if (!visibleItems.length) {
         setIndex(0);
         viewedIdRef.current = null;
         return;
       }
       const viewedId = viewedIdRef.current;
       if (viewedId) {
-        const pos = pending.findIndex(
+        const pos = visibleItems.findIndex(
           (entry) => String(entry.id) === viewedId);
         if (pos >= 0) {
           if (pos !== index) setIndex(pos);
           return;
         }
       }
-      const nextIndex = Math.min(index, pending.length - 1);
+      const nextIndex = Math.min(index, visibleItems.length - 1);
       setIndex(nextIndex);
-      const entry = pending[nextIndex];
+      const entry = visibleItems[nextIndex];
       viewedIdRef.current = entry ? String(entry.id) : null;
-    }, [pendingKey]);
+    }, [visibleItemsKey]);
 
     React.useEffect(() => {
       setCurrent(null);
@@ -1064,7 +1068,7 @@
     };
 
     const jumpToJob = (job) => {
-      const pos = pending.findIndex(
+      const pos = visibleItems.findIndex(
         (entry) => String(entry.id) === String(job.sceneId));
       if (pos >= 0) {
         goToIndex(pos);
@@ -1139,14 +1143,8 @@
       };
       setApplyJobs((jobs) => [...jobs, job]);
       setError("");
-      // Move on immediately; the queue worker applies this item in the
-      // background. Skip entries that are already applied.
-      let nextPos = index + 1;
-      while (nextPos < pending.length
-             && pending[nextPos].status === "applied") {
-        nextPos += 1;
-      }
-      if (nextPos < pending.length) goToIndex(nextPos);
+      // The item is hidden from the list as soon as its job is queued, so
+      // the current index naturally moves on to the next entry.
     };
 
     const digDeeper = () => {
@@ -1500,7 +1498,7 @@
         h("div", { style: S.muted }, "Prioritised scrapers with review before apply."),
         h("div", { style: { ...S.muted, fontSize: "12px", marginTop: "4px" } },
           state
-            ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${pending.length} in review`
+            ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${visibleItems.length} in review`
             : "Reading scan state…"),
         error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
 
@@ -1555,7 +1553,7 @@
               onClick: () => goToIndex(index - 1),
             }, "←"),
             h("span", { style: { ...S.muted, whiteSpace: "nowrap" } },
-              `${index + 1} of ${pending.length}`),
+              `${index + 1} of ${visibleItems.length}`),
             h("button", {
               type: "button",
               style: { ...pageButton, minWidth: "36px", textAlign: "center" },
@@ -1570,12 +1568,12 @@
             }, "→"),
             h("button", {
               type: "button", style: pageButton,
-              disabled: pending.length === 0 || index >= pending.length - 1,
+              disabled: visibleItems.length === 0 || index >= visibleItems.length - 1,
               title: "Last item",
               "aria-label": "Last item",
-              onClick: () => goToIndex(pending.length - 1),
+              onClick: () => goToIndex(visibleItems.length - 1),
             }, "Last"))),
-        pending.length === 0
+        visibleItems.length === 0
           ? h("div", { style: S.muted },
               state && state.status === "running"
                 ? "Scanning… results appear here as each scene finishes."
