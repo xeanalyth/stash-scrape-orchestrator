@@ -290,6 +290,16 @@ Apply returns a `changes` object:
 Collect Stash logs with the scraper project's log collector if needed:
 `/home/jared/scraper/tools/scraper_logs.py`.
 
+## Cleanup convention
+
+When asked to "clean up metadata" (for a scene or a batch):
+
+- Keep: scene/file record, paths, size, **oshash**, **phash**, and **Jellyfin URLs**.
+- Keep: generated previews/screenshots derived from the video.
+- Remove: title, code, date, details, external/scraper URLs, studio,
+  performers, tags, organized flag, and any custom/scraped cover image.
+- Do not delete the media file or its fingerprints.
+
 ## Verification recipes
 
 Check a scene after an apply:
