@@ -941,6 +941,7 @@
         break;
       }
     }
+    const isLastItem = pending.length > 0 && index >= pending.length - 1;
 
     const pendingKey = pending.map((entry) => entry.id).join(",");
     React.useEffect(() => {
@@ -1098,8 +1099,12 @@
         fields.push("performers");
       }
       if (!fields.length && !markOrganized) {
-        // Nothing to apply: treat the button as "Next".
-        if (nextUnactionedIndex !== null) goToIndex(nextUnactionedIndex);
+        // Nothing to apply: move on (or back from the last entry).
+        if (nextUnactionedIndex !== null) {
+          goToIndex(nextUnactionedIndex);
+        } else if (isLastItem) {
+          goToIndex(index - 1);
+        }
         return;
       }
       const target = item;
@@ -1733,8 +1738,11 @@
                                     ? (currentDeepenJob.status === "applying"
                                         ? "Digging…" : "Dig queued")
                                   : itemApplied ? "Already Applied"
-                                  : nothingToChange ? "Next"
-                                  : "Apply selected & next"))))))
+                                  : nothingToChange
+                                    ? (isLastItem ? "Previous" : "Next")
+                                  : isLastItem
+                                    ? "Apply & Previous"
+                                    : "Apply selected & next"))))))
                   : h("div", { style: S.muted }, "Loading preview…")))),
       applyJobs.length > 0 && h("div", { style: { marginTop: "14px" } },
         h("div", {
