@@ -2218,9 +2218,8 @@
               onChange: (e) => setFilenameOnly(e.target.checked),
             }),
             "Use filename ONLY"),
-          h("button", {
+          state && state.status === "stopped" && h("button", {
             type: "button", style: pageButton,
-            disabled: scanBusy || !state || state.status === "none",
             onClick: resume,
             title: "Continue the previous scan order, skipping finished scenes",
           }, "Resume last scan"),
