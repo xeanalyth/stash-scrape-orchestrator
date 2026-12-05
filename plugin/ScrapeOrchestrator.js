@@ -921,6 +921,17 @@
       && (job.status === "queued" || job.status === "applying"));
     const currentSceneIdRef = React.useRef(null);
     currentSceneIdRef.current = item ? String(item.id) : null;
+    const isActionedItem = (entry) => Boolean(entry)
+      && (entry.status === "applied" || applyJobs.some((job) =>
+        String(job.sceneId) === String(entry.id)
+        && (job.status === "queued" || job.status === "applying")));
+    let nextUnactionedIndex = null;
+    for (let pos = index + 1; pos < pending.length; pos += 1) {
+      if (!isActionedItem(pending[pos])) {
+        nextUnactionedIndex = pos;
+        break;
+      }
+    }
 
     React.useEffect(() => {
       if (index > Math.max(0, pending.length - 1)) {
@@ -1485,10 +1496,26 @@
           : h("div", null,
               item && h("div", { style: { marginTop: "16px", paddingTop: "14px", borderTop: `1px solid ${COLORS.line}` } },
                 h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "10px" } },
-                  h("button", { type: "button", style: pageButton, disabled: index <= 0,
-                    onClick: () => setIndex(Math.max(0, index - 1)) }, "Previous"),
-                  h("button", { type: "button", style: pageButton, disabled: index >= pending.length - 1,
-                    onClick: () => setIndex(index + 1) }, "Next"),
+                  h("button", {
+                    type: "button",
+                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+                    disabled: index <= 0,
+                    title: "Previous item",
+                    "aria-label": "Previous item",
+                    onClick: () => setIndex(Math.max(0, index - 1)),
+                  }, "←"),
+                  h("button", {
+                    type: "button",
+                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+                    disabled: nextUnactionedIndex === null,
+                    title: "Next unactioned item",
+                    "aria-label": "Next unactioned item",
+                    onClick: () => {
+                      if (nextUnactionedIndex !== null) {
+                        setIndex(nextUnactionedIndex);
+                      }
+                    },
+                  }, "→"),
                   h("button", { type: "button", style: pageButton,
                     onClick: () => mark("skipped") }, "Skip"),
                   h("span", { style: S.muted }, `${index + 1} / ${pending.length}`),
