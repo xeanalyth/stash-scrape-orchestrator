@@ -956,7 +956,7 @@
     const visibleItems = pending.filter((entry) =>
       entry.status !== "applied" && entry.status !== "ignored"
       && !applyJobs.some((job) =>
-        job.type === "apply"
+        (job.type === "apply" || job.type === "deepen")
         && String(job.sceneId) === String(entry.id)
         && (job.status === "queued" || job.status === "applying")));
     const item = visibleItems[index] || null;
