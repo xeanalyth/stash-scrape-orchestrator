@@ -1237,7 +1237,10 @@ def undo_apply(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
 def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     state = load_scan_state()
     if not state:
-        return {"status": "none", "items": [], "total": 0, "scanned": 0}
+        return {
+            "status": "none", "items": [], "total": 0, "scanned": 0,
+            "queue": load_queue()["jobs"],
+        }
     # Self-heal a scan whose process died (for example after a plugin reload)
     # so the UI can start a new one instead of staying stuck on RUNNING.
     if (state.get("status") in ("running", "stopping")
