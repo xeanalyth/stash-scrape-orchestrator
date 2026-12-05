@@ -911,7 +911,10 @@
     }, []);
 
     React.useEffect(() => {
-      if (!state || state.status !== "running") setStopping(false);
+      if (!state || (state.status !== "running"
+                     && state.status !== "stopping")) {
+        setStopping(false);
+      }
     }, [state && state.status]);
 
     const pending = (state && state.items) || [];
@@ -951,6 +954,8 @@
       }
     }
     const isLastItem = visibleItems.length > 0 && index >= visibleItems.length - 1;
+    const scanBusy = Boolean(
+      state && (state.status === "running" || state.status === "stopping"));
 
     const visibleItemsKey = visibleItems.map((entry) => entry.id).join(",");
     React.useEffect(() => {
@@ -1513,21 +1518,24 @@
           h("span", { style: S.muted }, `${state.scanned || 0} / ${state.total || 0} scanned`),
           Object.keys(counts).length > 0 && h("span", { style: S.muted },
             Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(" · ")),
-          state.status === "running" && h("button", {
-            type: "button",
-            style: { ...pageButton, marginLeft: "auto" },
-            disabled: stopping,
-            onClick: async () => {
-              setStopping(true);
-              try {
-                await runOperation({ mode: "scan_stop" });
-                await refresh();
-              } catch (exc) {
-                setError(String(exc && exc.message || exc));
-                setStopping(false);
-              }
-            },
-          }, stopping ? "STOPPING" : "Stop scan")),
+          (state.status === "running" || state.status === "stopping")
+            && h("button", {
+              type: "button",
+              style: { ...pageButton, marginLeft: "auto" },
+              title: state.status === "stopping"
+                ? "Click again to force stop" : "Stop scan",
+              onClick: async () => {
+                setStopping(true);
+                try {
+                  await runOperation({ mode: "scan_stop" });
+                  await refresh();
+                } catch (exc) {
+                  setError(String(exc && exc.message || exc));
+                  setStopping(false);
+                }
+              },
+            }, (stopping || state.status === "stopping")
+              ? "STOPPING" : "Stop scan")),
         h("div", { style: { height: "8px", background: COLORS.line, borderRadius: "4px", overflow: "hidden" } },
           h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } }))),
 
@@ -1584,7 +1592,8 @@
             }, "Last"))),
         visibleItems.length === 0
           ? h("div", { style: S.muted },
-              state && state.status === "running"
+              state && (state.status === "running"
+                        || state.status === "stopping")
                 ? "Scanning… results appear here as each scene finishes."
                 : "No pending results. Set a folder below and start a scan.")
           : h("div", null,
@@ -1857,12 +1866,14 @@
             "Skip existing URLs"),
           h("button", {
             type: "button",
-            style: state && state.status === "running"
+            style: scanBusy
               ? { ...S.button, opacity: 0.7, cursor: "default" }
               : S.primary,
-            disabled: Boolean(state && state.status === "running"),
+            disabled: scanBusy,
             onClick: start,
-          }, state && state.status === "running" ? "SCANNING" : "Start scan")),
+          }, !state ? "Start scan"
+            : state.status === "stopping" ? "STOPPING"
+            : scanBusy ? "SCANNING" : "Start scan")),
         error && h("div", { style: { ...S.error, marginTop: "10px" } }, error)),
     );
   }

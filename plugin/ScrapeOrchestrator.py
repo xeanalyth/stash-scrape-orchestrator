@@ -74,6 +74,8 @@ def save_scan_state(state: Dict[str, Any]) -> None:
             merged.add(str(scene_id))
     if merged:
         state["applied"] = sorted(merged)
+    if "stop_requested" not in state and disk.get("stop_requested"):
+        state["stop_requested"] = True
     state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     tmp = SCAN_STATE_PATH.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as handle:
@@ -708,6 +710,8 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     state.update({
         "status": "running",
         "pid": os.getpid(),
+        "stop_requested": False,
+        "stop_requested_at": None,
         "scope": listed.get("scope"),
         "folder": listed.get("folder"),
         "total": len(order),
@@ -724,6 +728,14 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     processed = 0
     try:
         for index, scene_id in enumerate(order):
+            if load_scan_state().get("stop_requested"):
+                log("scan stop requested; stopping gracefully")
+                state["status"] = "stopped"
+                state["stop_requested"] = False
+                state["stop_requested_at"] = None
+                state["pid"] = None
+                state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                break
             applied = applied_scene_ids(state)
             state["applied"] = sorted(applied)
             if str(scene_id) in applied:
@@ -770,6 +782,8 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         state["scanned"] = len(order)
     finally:
+        state["stop_requested"] = False
+        state["stop_requested_at"] = None
         if state.get("status") == "running":
             state["status"] = "stopped"
         save_scan_state(state)
@@ -785,16 +799,32 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
 def scan_stop(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     state = load_scan_state()
     pid = state.get("pid")
-    if state.get("status") == "running" and pid_alive(pid):
-        try:
-            os.kill(int(pid), signal.SIGTERM)
-        except OSError as exc:
-            log(f"could not stop scan pid={pid}: {exc}")
-    state["status"] = "stopped"
+    already_requested = bool(state.get("stop_requested"))
+    if state.get("status") in ("running", "stopping") and pid_alive(pid):
+        if already_requested:
+            # Second stop request: the graceful path is taking too long.
+            log(f"forcing scan stop pid={pid}")
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+            except OSError as exc:
+                log(f"could not stop scan pid={pid}: {exc}")
+            state["status"] = "stopped"
+            state["pid"] = None
+            state["stop_requested"] = False
+            state["stop_requested_at"] = None
+        else:
+            # Let the scan loop finish the current scene and return cleanly.
+            state["status"] = "stopping"
+            state["stop_requested"] = True
+            state["stop_requested_at"] = time.time()
+    else:
+        state["status"] = "stopped"
+        state["pid"] = None
+        state["stop_requested"] = False
     state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    state["pid"] = None
     save_scan_state(state)
-    return {"status": "stopped", "scanned": state.get("scanned", 0),
+    return {"status": state.get("status", "stopped"),
+            "scanned": state.get("scanned", 0),
             "total": state.get("total", 0)}
 
 
@@ -804,12 +834,31 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
         return {"status": "none", "items": [], "total": 0, "scanned": 0}
     # Self-heal a scan whose process died (for example after a plugin reload)
     # so the UI can start a new one instead of staying stuck on RUNNING.
-    if state.get("status") == "running" and not pid_alive(state.get("pid")):
+    if (state.get("status") in ("running", "stopping")
+            and not pid_alive(state.get("pid"))):
         log(f"scan process pid={state.get('pid')} is gone; marking stopped")
         state["status"] = "stopped"
         state["pid"] = None
+        state["stop_requested"] = False
+        state["stop_requested_at"] = None
         state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save_scan_state(state)
+    elif state.get("status") == "stopping":
+        requested_at = state.get("stop_requested_at")
+        if (requested_at
+                and time.time() - float(requested_at) > 10
+                and pid_alive(state.get("pid"))):
+            log(f"graceful stop timed out; killing pid={state.get('pid')}")
+            try:
+                os.kill(int(state["pid"]), signal.SIGTERM)
+            except (OSError, TypeError, ValueError) as exc:
+                log(f"could not kill scan pid={state.get('pid')}: {exc}")
+            state["status"] = "stopped"
+            state["pid"] = None
+            state["stop_requested"] = False
+            state["stop_requested_at"] = None
+            state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save_scan_state(state)
     applied = applied_scene_ids(state)
     skipped = load_skipped_ids()
     pending = []
