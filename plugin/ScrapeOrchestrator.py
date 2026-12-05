@@ -722,6 +722,19 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     }
 
 
+def normalize_preview_performer_names(preview: Dict[str, Any]) -> Dict[str, Any]:
+    """Space CamelCase performer names in previews stored by older scans."""
+    scene = preview.get("scene") or {}
+    for performer in scene.get("performers") or []:
+        if isinstance(performer, dict):
+            performer["name"] = core.space_camel_case(performer.get("name"))
+    for candidate in preview.get("candidates") or []:
+        for performer in candidate.get("performers") or []:
+            if isinstance(performer, dict):
+                performer["name"] = core.space_camel_case(performer.get("name"))
+    return preview
+
+
 def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     scene_id = str(args.get("scene_id") or "")
     state = load_scan_state()
@@ -743,7 +756,8 @@ def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
         "status": item.get("status"),
         "title": item.get("title"),
         "file": item.get("file"),
-        "preview": item.get("preview"),
+        "preview": normalize_preview_performer_names(item["preview"])
+        if item.get("preview") else None,
         "scan_error": item.get("error") or "",
     }
 
