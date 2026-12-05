@@ -591,16 +591,6 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             if candidate.get("scraper")
         }
     installed = {scraper.id for scraper in core.list_scrapers(base_url)}
-    remaining = installed - tried
-    if not remaining and not search_title:
-        return {
-            "scene_id": scene_id,
-            "added": [],
-            "candidates": len(stored.get("candidates") or []),
-            "tried": sorted(tried),
-            "exhausted": True,
-            "preview": stored,
-        }
 
     config = core.load_config(CONFIG_PATH)
     timeout = float((config.get("orchestrator") or {}).get(
@@ -615,7 +605,9 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         deep_args["ignore_existing_urls"] = True
         deep_args["prefer_filename"] = False
     else:
-        deep_args["skip_scrapers"] = sorted(tried)
+        # A generic dig deeper means "look again everywhere", not just at the
+        # scrapers that have not been tried yet.
+        deep_args["skip_scrapers"] = []
         if stored.get("ignore_existing_urls"):
             deep_args["ignore_existing_urls"] = True
         if stored.get("prefer_filename"):
