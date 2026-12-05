@@ -1,0 +1,1173 @@
+#!/usr/bin/env python3
+"""Stash plugin backend: priority-aware scrape previews and applies.
+
+The UI calls this through ``runPluginOperation``:
+
+    {"args": {"mode": "preview", "scene_id": "123"}}
+    {"args": {"mode": "apply", "scene_id": "123", "scraper": "kink",
+              "title": "...", "url": "...", "fields": ["title", ...]}}
+
+It talks to Stash's GraphQL API only.  Scraping is done by Stash's own
+scrapers, and applying uses ``sceneUpdate`` so normal Stash hooks run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import signal
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import orchestrator_core as core  # noqa: E402
+
+CONFIG_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_CONFIG", HERE / "priority.toml"))
+SCAN_STATE_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_STATE", HERE / "scan-state.json"))
+APPLIED_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_APPLIED", HERE / "applied.json"))
+SKIPPED_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_SKIPPED", HERE / "skipped.json"))
+
+
+def answer(output: Any = None, error: Optional[str] = None) -> None:
+    sys.stdout.write(json.dumps({"output": output, "error": error}))
+    sys.stdout.flush()
+
+
+def log(message: str) -> None:
+    sys.stderr.write(f"[ScrapeOrchestrator] {message}\n")
+    sys.stderr.flush()
+
+
+def progress(value: float) -> None:
+    try:
+        value = max(0.0, min(1.0, float(value)))
+        sys.stderr.write(f"\x01p\x02{value:.3f}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def load_scan_state() -> Dict[str, Any]:
+    try:
+        with SCAN_STATE_PATH.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_scan_state(state: Dict[str, Any]) -> None:
+    disk = load_scan_state()
+    merged = {str(value) for value in state.get("applied") or []}
+    merged |= {str(value) for value in disk.get("applied") or []}
+    for scene_id, item in (disk.get("items") or {}).items():
+        if isinstance(item, dict) and item.get("status") == "applied":
+            merged.add(str(scene_id))
+    if merged:
+        state["applied"] = sorted(merged)
+    state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    tmp = SCAN_STATE_PATH.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(state, handle, ensure_ascii=False)
+    tmp.replace(SCAN_STATE_PATH)
+
+
+def load_applied_ids() -> set:
+    """Applied scene ids kept in a separate file so background work cannot
+    overwrite them while a scan is still running."""
+    try:
+        with APPLIED_PATH.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    if isinstance(data, dict):
+        data = data.get("applied") or []
+    return {str(value) for value in data or []}
+
+
+def save_applied_ids(ids: set) -> None:
+    tmp = APPLIED_PATH.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(sorted(ids), handle)
+    tmp.replace(APPLIED_PATH)
+
+
+def load_skipped_ids() -> set:
+    try:
+        with SKIPPED_PATH.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    if isinstance(data, dict):
+        data = data.get("skipped") or []
+    return {str(value) for value in data or []}
+
+
+def save_skipped_ids(ids: set) -> None:
+    tmp = SKIPPED_PATH.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(sorted(ids), handle)
+    tmp.replace(SKIPPED_PATH)
+
+
+def applied_scene_ids(state: Dict[str, Any]) -> set:
+    """Scene ids already applied, preserving results across later scans."""
+    ids = load_applied_ids()
+    ids |= {str(value) for value in state.get("applied") or []}
+    disk = load_scan_state()
+    ids |= {str(value) for value in disk.get("applied") or []}
+    for scene_id, item in (disk.get("items") or {}).items():
+        if isinstance(item, dict) and item.get("status") == "applied":
+            ids.add(str(scene_id))
+    return ids
+
+
+def mark_scene_status(scene_id: str, status: str) -> None:
+    """Persist a review status and remember applied scenes for future scans."""
+    if not scene_id:
+        return
+    state = load_scan_state()
+    if not state:
+        return
+    item = (state.get("items") or {}).get(scene_id)
+    if item:
+        item["status"] = status
+    if status == "applied":
+        applied = {str(value) for value in state.get("applied") or []}
+        applied.add(scene_id)
+        state["applied"] = sorted(applied)
+        save_applied_ids(load_applied_ids() | {scene_id})
+        save_skipped_ids(load_skipped_ids() - {scene_id})
+    elif status == "skipped":
+        save_skipped_ids(load_skipped_ids() | {scene_id})
+    elif status == "pending":
+        save_skipped_ids(load_skipped_ids() - {scene_id})
+    save_scan_state(state)
+
+
+def pid_alive(pid: Any) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def stash_graphql_url(connection: Dict[str, Any]) -> str:
+    scheme = str(connection.get("Scheme") or "http")
+    host = str(connection.get("Host") or "localhost")
+    if host in ("0.0.0.0", ""):
+        host = "localhost"
+    port = connection.get("Port") or 9999
+    return f"{scheme}://{host}:{port}/graphql"
+
+
+SCENE_FIELDS = """
+  id
+  title
+  code
+  details
+  date
+  urls
+  files { path }
+  studio { id name }
+  performers { id name }
+  tags { id name }
+  stash_ids { endpoint stash_id }
+  organized
+"""
+
+
+def get_scene(base_url: str, scene_id: str, timeout: float) -> Dict[str, Any]:
+    query = f"""
+      query($id: ID!) {{
+        findScene(id: $id) {{ {SCENE_FIELDS} }}
+      }}
+    """
+    result = core.graphql(base_url, query, {"id": scene_id}, timeout=timeout)
+    if result.get("errors"):
+        raise core.OrchestratorError(
+            "findScene failed: " + json.dumps(result["errors"]))
+    scene = (result.get("data") or {}).get("findScene")
+    if not scene:
+        raise core.OrchestratorError(f"scene {scene_id} not found")
+    return scene
+
+
+def scene_title(scene: Dict[str, Any]) -> str:
+    if scene.get("title"):
+        return str(scene["title"])
+    files = scene.get("files") or []
+    if files and isinstance(files[0], dict) and files[0].get("path"):
+        return core.title_from_path(str(files[0]["path"]))
+    urls = scene.get("urls") or []
+    if urls:
+        return core.clean_title(str(urls[0]).rstrip("/").rsplit("/", 1)[-1])
+    return ""
+
+
+def scene_filename(scene: Dict[str, Any]) -> str:
+    files = scene.get("files") or []
+    if files and isinstance(files[0], dict) and files[0].get("path"):
+        return os.path.basename(str(files[0]["path"]))
+    return ""
+
+
+def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -> Dict[str, Any]:
+    performers = scene.get("performers") or []
+    tags = scene.get("tags") or []
+    if scored is not None:
+        # A tag that is just the performer's slug (anita-bellini) should not
+        # be offered as a tag when that performer is already in the result.
+        performer_keys = {
+            core.normalize_name(str((p or {}).get("name") or ""))
+            for p in performers
+        }
+        tags = [
+            tag for tag in tags
+            if core.normalize_name(
+                " ".join(str((tag or {}).get("name") or "").replace("-", " ").split())
+            ) not in performer_keys
+        ]
+    data = {
+        "title": scene.get("title"),
+        "code": scene.get("code"),
+        "date": scene.get("date"),
+        "details": scene.get("details"),
+        "urls": scene.get("urls") or [],
+        "studio": scene.get("studio"),
+        "performers": performers,
+        "tags": tags,
+        "stash_ids": scene.get("stash_ids") or [],
+        "organized": bool(scene.get("organized")),
+    }
+    if scored is not None:
+        data.update({
+            "scraper": scored.candidate.scraper.id,
+            "scraper_name": scored.candidate.scraper.name,
+            "tier": scored.candidate.tier,
+            "reason": scored.candidate.reason,
+            "score": scored.score,
+            "title_score": scored.title_score,
+            "reasons": scored.reasons,
+            "seconds": round(scored.seconds, 3),
+            "error": scored.error,
+            "source_url": scored.candidate.url or "",
+        })
+    return data
+
+
+def annotate_candidate(base_url: str, candidate: Dict[str, Any],
+                       apply_config: Dict[str, Any], timeout: float,
+                       cache: Dict[tuple, Any]) -> None:
+    """Attach studio/people match/create information during the scan."""
+    def find(entity: str, value: str):
+        key = (entity, core.name_key(value))
+        if key not in cache:
+            cache[key] = core.find_one(base_url, entity, value, timeout)
+        return cache[key]
+
+    studio_aliases: Dict[str, str] = {}
+    for entry in apply_config.get("studio_aliases") or []:
+        text = str(entry)
+        if "=" in text:
+            incoming, canonical = text.split("=", 1)
+            studio_aliases[incoming.strip().casefold()] = canonical.strip()
+    banned = {
+        str(item).casefold()
+        for item in apply_config.get("banned_studios") or []
+    }
+
+    studio = candidate.get("studio") or {}
+    raw_studio = str(studio.get("name") or "").strip()
+    if raw_studio:
+        canonical = studio_aliases.get(raw_studio.casefold(), raw_studio)
+        is_banned = canonical.casefold() in banned
+        matched = None if is_banned else find("Studio", canonical)
+        candidate["studio_match"] = {
+            "name": raw_studio,
+            "canonical": canonical,
+            "matched_name": (matched or {}).get("name") or canonical,
+            "id": str((matched or {}).get("id") or "") or None,
+            "exists": bool(matched),
+            "will_create": bool(not matched and not is_banned),
+            "banned": is_banned,
+        }
+
+    people: List[Dict[str, Any]] = []
+    seen = set()
+
+    def add_person(name: str, source: str = "scraper") -> None:
+        name = " ".join(str(name or "").split())
+        if not name:
+            return
+        key = core.name_key(name)
+        if key in seen:
+            return
+        seen.add(key)
+        matched = find("Performer", name)
+        people.append({
+            "name": name,
+            "matched_name": (matched or {}).get("name") or name,
+            "id": str((matched or {}).get("id") or "") or None,
+            "exists": bool(matched),
+            "will_create": not bool(matched),
+            "source": source,
+        })
+
+    for performer in candidate.get("performers") or []:
+        add_person(str((performer or {}).get("name") or ""))
+
+    promoted = set()
+    if apply_config.get("tags_as_performers", True):
+        for tag in candidate.get("tags") or []:
+            raw = " ".join(str((tag or {}).get("name") or "").replace("-", " ").split())
+            if len(raw.split()) < 2:
+                continue
+            person = find("Performer", raw)
+            if person:
+                add_person(str(person.get("name") or raw), "tag")
+                promoted.add(core.name_key(raw))
+    if promoted:
+        candidate["tags"] = [
+            tag for tag in candidate.get("tags") or []
+            if core.name_key(str((tag or {}).get("name") or "")) not in promoted
+        ]
+    candidate["performers"] = people
+
+    tag_matches = []
+    name_keys = {core.name_key(person["name"]) for person in people}
+    studio_match = candidate.get("studio_match") or {}
+    if studio_match.get("matched_name"):
+        name_keys.add(core.name_key(studio_match["matched_name"]))
+    for tag in candidate.get("tags") or []:
+        raw_name = str((tag or {}).get("name") or "")
+        name = core.normalize_tag(raw_name, apply_config, name_keys)
+        if not name:
+            continue
+        matched = find("Tag", name)
+        tag_matches.append({
+            "name": raw_name,
+            "matched_name": (matched or {}).get("name") or name,
+            "id": str((matched or {}).get("id") or "") or None,
+            "exists": bool(matched),
+            "will_create": not bool(matched),
+        })
+    candidate["tag_matches"] = tag_matches
+    # Show the canonical tag names in the diff; the raw names stay in
+    # tag_matches for the match/create pills.
+    candidate["tags"] = [
+        {"name": entry.get("matched_name") or entry.get("name")}
+        for entry in tag_matches
+    ]
+
+
+def preview_scene(base_url: str, current: Dict[str, Any],
+                  config: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    orchestrator = config.get("orchestrator") or {}
+    timeout = float(args.get("timeout") or orchestrator.get("timeout_seconds", 45))
+    concurrency = int(args.get("concurrency") or orchestrator.get("concurrency", 6))
+    min_score = float(args.get("min_score") or orchestrator.get("min_score", 0.58))
+    scene_id = str(current.get("id") or "")
+
+    title = scene_title(current)
+    filename = scene_filename(current)
+    urls = current.get("urls") or []
+    public_urls = [value for value in urls if not core.is_local_url(value)]
+    url = str((public_urls or urls or [None])[0])
+    if not title and not url:
+        raise core.OrchestratorError("scene has no title or URL to scrape from")
+
+    scrapers = core.list_scrapers(base_url)
+    tiers = core.build_tiers(filename, url, scrapers, config, urls=urls)
+    best: Optional[core.Scored] = None
+    all_scored: List[core.Scored] = []
+    for tier_name, candidates in tiers:
+        log(f"preview scene={scene_id} tier={tier_name} "
+            f"scrapers={len(candidates)}")
+        scored = core.run_tier(
+            base_url, tier_name, candidates, title, url, timeout, concurrency)
+        all_scored.extend(scored)
+        if scored:
+            tier_best = scored[0]
+            if best is None or tier_best.score > best.score:
+                best = tier_best
+            if tier_best.score >= min_score:
+                break
+
+    apply_config = config.get("apply") or {}
+    match_cache: Dict[tuple, Any] = {}
+    candidates = []
+    for item in all_scored:
+        if not item.scene:
+            continue
+        candidate = compact_scene(item.scene, item)
+        annotate_candidate(base_url, candidate, apply_config, timeout, match_cache)
+        candidates.append(candidate)
+        if len(candidates) >= 16:
+            break
+    return {
+        "scene": compact_scene(current),
+        "source_title": title,
+        "source_url": url,
+        "min_score": min_score,
+        "best_scraper": best.candidate.scraper.id if best else None,
+        "candidates": candidates,
+    }
+
+
+def preview(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    base_url = stash_graphql_url(connection)
+    scene_id = str(args.get("scene_id") or "")
+    if not scene_id:
+        raise core.OrchestratorError("scene_id is required")
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    current = get_scene(base_url, scene_id, timeout)
+    return preview_scene(base_url, current, config, args)
+
+
+def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Return scenes that the UI can review one at a time."""
+    base_url = stash_graphql_url(connection)
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    scope = str(args.get("scope") or "missing").strip().lower()
+    effective_scope = "all" if scope in ("unorganized", "organized") else scope
+    folder = str(args.get("folder") or "").strip()
+    limit = max(1, min(int(args.get("limit") or 50), 200))
+    scene_ids = [str(item) for item in (args.get("scene_ids") or []) if item]
+    numeric_ids = []
+    for item in scene_ids:
+        try:
+            numeric_ids.append(int(item))
+        except (TypeError, ValueError):
+            continue
+
+    randomize = bool(args.get("random")) and not numeric_ids
+    pool_size = (min(1000, max(limit * 20, 100)) if randomize
+                 else (limit if effective_scope == "all" and not numeric_ids
+                       else min(500, limit * 5)))
+    variables: Dict[str, Any] = {
+        "page": 1,
+        "per": pool_size,
+        "ids": numeric_ids or None,
+    }
+    filter_parts = []
+    extra_vars = ""
+    if folder:
+        extra_vars += ", $folder: String!"
+        filter_parts.append(
+            "path: { modifier: INCLUDES, value: $folder }")
+        variables["folder"] = folder
+    if scope in ("unorganized", "organized"):
+        extra_vars += ", $organized: Boolean!"
+        filter_parts.append("organized: $organized")
+        variables["organized"] = scope == "organized"
+    scene_filter = (
+        "scene_filter: { " + ", ".join(filter_parts) + " }"
+        if filter_parts else "")
+    query = f"""
+      query($page: Int!, $per: Int!{extra_vars}, $ids: [Int!]) {{
+        findScenes(
+          filter: {{ page: $page, per_page: $per }}
+          {scene_filter}
+          scene_ids: $ids
+        ) {{
+          scenes {{
+            id
+            title
+            date
+            urls
+            files {{ path }}
+            studio {{ id name }}
+            performers {{ id name }}
+            tags {{ id name }}
+            organized
+          }}
+        }}
+      }}
+    """
+    result = core.graphql(base_url, query, variables, timeout=timeout)
+    if result.get("errors"):
+        raise core.OrchestratorError(
+            "findScenes failed: " + json.dumps(result["errors"]))
+    scenes = ((result.get("data") or {}).get("findScenes") or {}).get(
+        "scenes") or []
+
+    items = []
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        if scene_ids and str(scene.get("id")) not in scene_ids:
+            continue
+        if scope == "missing":
+            if (scene.get("title") and scene.get("date")
+                    and scene.get("studio") and scene.get("performers")):
+                continue
+        path = ""
+        files = scene.get("files") or []
+        if files and isinstance(files[0], dict):
+            path = str(files[0].get("path") or "")
+        items.append({
+            "id": str(scene.get("id")),
+            "title": scene.get("title") or "",
+            "file": os.path.basename(path),
+            "path": path,
+            "date": scene.get("date") or "",
+            "studio": (scene.get("studio") or {}).get("name") or "",
+            "performers": len(scene.get("performers") or []),
+            "organized": bool(scene.get("organized")),
+        })
+        if len(items) >= pool_size:
+            break
+    if randomize and len(items) > limit:
+        items = random.sample(items, limit)
+    else:
+        items = items[:limit]
+    return {
+        "items": items,
+        "count": len(items),
+        "scope": scope,
+        "folder": folder,
+    }
+
+
+def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Run a scan in the background and persist the reviewed previews.
+
+    This is invoked by the plugin task; the UI starts the task and may be
+    closed.  Each finished scene is written to ``scan-state.json`` immediately
+    so reopening the review later resumes from the saved state.
+    """
+    existing = load_scan_state()
+    if (existing.get("status") == "running"
+            and existing.get("pid") != os.getpid()
+            and pid_alive(existing.get("pid"))):
+        raise core.OrchestratorError(
+            "a scrape scan is already running; wait for it or stop that task")
+    applied = applied_scene_ids(existing)
+    if not args.get("resume"):
+        existing = {}
+
+    base_url = stash_graphql_url(connection)
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    scan_args = dict(args)
+    scan_args.setdefault("random", True)
+    listed = bulk_list(connection, scan_args)
+    item_rows = [row for row in listed.get("items") or []
+                 if str(row.get("id")) not in applied]
+    order = [item["id"] for item in item_rows]
+    state: Dict[str, Any] = existing if existing else {
+        "items": {},
+        "order": [],
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    state.update({
+        "status": "running",
+        "pid": os.getpid(),
+        "scope": listed.get("scope"),
+        "folder": listed.get("folder"),
+        "total": len(order),
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "applied": sorted(applied),
+    })
+    state.setdefault("items", {})
+    state.setdefault("order", [])
+    for scene_id in order:
+        if scene_id not in state["order"]:
+            state["order"].append(scene_id)
+    save_scan_state(state)
+
+    processed = 0
+    try:
+        for index, scene_id in enumerate(order):
+            applied = applied_scene_ids(state)
+            state["applied"] = sorted(applied)
+            if str(scene_id) in applied:
+                processed = index + 1
+                progress(processed / max(1, len(order)))
+                continue
+            if scene_id in state["items"] and state["items"][scene_id].get(
+                    "preview"):
+                processed = index + 1
+                progress(processed / max(1, len(order)))
+                continue
+            progress(index / max(1, len(order)))
+            log(f"scan {index + 1}/{len(order)} scene={scene_id}")
+            try:
+                current = get_scene(base_url, scene_id, timeout)
+                pv = preview_scene(base_url, current, config, args)
+                candidates = pv.get("candidates") or []
+                state["items"][scene_id] = {
+                    "id": scene_id,
+                    "title": current.get("title") or "",
+                    "file": scene_filename(current),
+                    "status": "pending" if candidates else "no_match",
+                    "best_scraper": pv.get("best_scraper"),
+                    "score": (candidates[0] or {}).get("score") if candidates else 0,
+                    "preview": pv,
+                    "error": "",
+                }
+            except Exception as exc:
+                state["items"][scene_id] = {
+                    "id": scene_id,
+                    "title": "",
+                    "file": "",
+                    "status": "error",
+                    "best_scraper": None,
+                    "score": 0,
+                    "preview": None,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                log(f"scan error scene={scene_id}: {exc}")
+            processed = index + 1
+            state["scanned"] = processed
+            save_scan_state(state)
+        state["status"] = "done"
+        state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        state["scanned"] = len(order)
+    finally:
+        if state.get("status") == "running":
+            state["status"] = "stopped"
+        save_scan_state(state)
+        progress(1.0)
+    return {
+        "status": state.get("status"),
+        "total": len(order),
+        "scanned": state.get("scanned", 0),
+        "state_file": str(SCAN_STATE_PATH),
+    }
+
+
+def scan_stop(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    state = load_scan_state()
+    pid = state.get("pid")
+    if state.get("status") == "running" and pid_alive(pid):
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except OSError as exc:
+            log(f"could not stop scan pid={pid}: {exc}")
+    state["status"] = "stopped"
+    state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    state["pid"] = None
+    save_scan_state(state)
+    return {"status": "stopped", "scanned": state.get("scanned", 0),
+            "total": state.get("total", 0)}
+
+
+def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    state = load_scan_state()
+    if not state:
+        return {"status": "none", "items": [], "total": 0, "scanned": 0}
+    applied = applied_scene_ids(state)
+    skipped = load_skipped_ids()
+    pending = []
+    for scene_id in state.get("order") or []:
+        item = (state.get("items") or {}).get(scene_id)
+        if str(scene_id) in applied or str(scene_id) in skipped:
+            continue
+        if not item or item.get("status") not in ("pending", "error", "no_match"):
+            continue
+        pending.append({
+            "id": scene_id,
+            "title": item.get("title") or "",
+            "file": item.get("file") or "",
+            "status": item.get("status"),
+            "best_scraper": item.get("best_scraper"),
+            "score": item.get("score"),
+            "error": item.get("error") or "",
+        })
+    counts: Dict[str, int] = {}
+    for item in (state.get("items") or {}).values():
+        status = item.get("status") or "unknown"
+        counts[status] = counts.get(status, 0) + 1
+    return {
+        "status": state.get("status"),
+        "total": state.get("total", 0),
+        "scanned": state.get("scanned", 0),
+        "started_at": state.get("started_at"),
+        "updated_at": state.get("updated_at"),
+        "counts": counts,
+        "items": pending,
+    }
+
+
+def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    scene_id = str(args.get("scene_id") or "")
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    if not item or not item.get("preview"):
+        raise core.OrchestratorError(
+            f"no stored preview for scene {scene_id}; run a scan first")
+    return {
+        "id": scene_id,
+        "status": item.get("status"),
+        "title": item.get("title"),
+        "file": item.get("file"),
+        "preview": item.get("preview"),
+        "error": item.get("error") or "",
+    }
+
+
+def review_mark(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    scene_id = str(args.get("scene_id") or "")
+    status = str(args.get("status") or "pending")
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    if not item:
+        raise core.OrchestratorError(f"no scanned item for scene {scene_id}")
+    mark_scene_status(scene_id, status)
+    return {"scene_id": scene_id, "status": status}
+
+
+def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Return one candidate's downloaded image as a data URL for previewing."""
+    base_url = stash_graphql_url(connection)
+    scraper_id = str(args.get("scraper") or "")
+    title = str(args.get("title") or "")
+    url = args.get("url")
+    if not scraper_id:
+        raise core.OrchestratorError("scraper is required")
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    scene, error, _ = core.scrape_scene(
+        base_url, scraper_id, title, url, timeout, include_image=True)
+    if not scene:
+        raise core.OrchestratorError(
+            f"scraper {scraper_id} returned no image: {error or 'empty'}")
+    return {"image": scene.get("image") or ""}
+
+
+def scene_existing(base_url: str, scene_id: str, timeout: float) -> Dict[str, List[str]]:
+    query = """
+      query($id: ID!) {
+        findScene(id: $id) {
+          urls
+          studio { id name }
+          performers { id name }
+          tags { id name }
+        }
+      }
+    """
+    result = core.graphql(base_url, query, {"id": scene_id}, timeout=timeout)
+    scene = (result.get("data") or {}).get("findScene") or {}
+    performers = [p for p in scene.get("performers") or []
+                  if isinstance(p, dict) and p.get("id")]
+    tags = [t for t in scene.get("tags") or []
+            if isinstance(t, dict) and t.get("id")]
+    studio = scene.get("studio") or {}
+    return {
+        "urls": [str(url) for url in scene.get("urls") or [] if url],
+        "studio_id": str(studio.get("id") or ""),
+        "studio_name": studio.get("name") or "",
+        "performer_ids": [str(p["id"]) for p in performers],
+        "performer_names": {str(p["id"]): p.get("name") or "" for p in performers},
+        "tag_ids": [str(t["id"]) for t in tags],
+        "tag_names": {str(t["id"]): t.get("name") or "" for t in tags},
+    }
+
+
+def merge_values(existing: List[str], proposed: List[str]) -> List[str]:
+    merged = list(existing)
+    seen = set(existing)
+    for value in proposed:
+        if value not in seen:
+            seen.add(value)
+            merged.append(value)
+    return merged
+
+
+def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    base_url = stash_graphql_url(connection)
+    scene_id = str(args.get("scene_id") or "")
+    scraper_id = str(args.get("scraper") or "")
+    title = str(args.get("title") or "")
+    url = args.get("url")
+    fields = {str(field) for field in args.get("fields") or []}
+    excluded_performers = {
+        core.name_key(str(value))
+        for value in args.get("excluded_performers") or []
+    }
+    excluded_tags = {
+        core.name_key(str(value))
+        for value in args.get("excluded_tags") or []
+    }
+    exclude_studio = bool(args.get("exclude_studio"))
+    delete_performer_ids = {
+        str(value) for value in args.get("delete_performers") or [] if value
+    }
+    delete_tag_ids = {
+        str(value) for value in args.get("delete_tags") or [] if value
+    }
+    add_tags = bool(args.get("add_tags", True))
+    add_performers = bool(args.get("add_performers", True))
+    organized_only = bool(args.get("organized")) and not fields
+    log(
+        "apply request "
+        f"scene={scene_id} scraper={scraper_id or '-'} "
+        f"fields={sorted(fields)} add_tags={add_tags} "
+        f"add_performers={add_performers} "
+        f"delete_tags={sorted(delete_tag_ids)} "
+        f"delete_performers={sorted(delete_performer_ids)} "
+        f"excluded_tags={sorted(excluded_tags)} "
+        f"excluded_performers={sorted(excluded_performers)} "
+        f"exclude_studio={exclude_studio} organized={bool(args.get('organized'))}"
+    )
+    if not scene_id or (not scraper_id and not organized_only):
+        raise core.OrchestratorError("scene_id and scraper are required")
+    config = core.load_config(CONFIG_PATH)
+    apply_config = config.get("apply") or {}
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    banned_studios = {
+        str(item).casefold()
+        for item in apply_config.get("banned_studios") or []
+    }
+    studio_aliases: Dict[str, str] = {}
+    for entry in apply_config.get("studio_aliases") or []:
+        text = str(entry)
+        if "=" in text:
+            incoming, canonical = text.split("=", 1)
+            studio_aliases[incoming.strip().casefold()] = canonical.strip()
+
+    if organized_only:
+        update = {"id": scene_id, "organized": True}
+        mutation = """
+          mutation($input: SceneUpdateInput!) {
+            sceneUpdate(input: $input) { id }
+          }
+        """
+        result = core.graphql(base_url, mutation, {"input": update}, timeout=timeout)
+        if result.get("errors"):
+            raise core.OrchestratorError(
+                "sceneUpdate failed: " + json.dumps(result["errors"]))
+        log(f"organized scene={scene_id}")
+        return {
+            "scene_id": scene_id,
+            "scraper": scraper_id,
+            "fields": [],
+            "changes": {"organized": True},
+            "update": update,
+            "cover_updated": False,
+            "organized": True,
+        }
+
+    log(f"apply scrape scene={scene_id} scraper={scraper_id} url={url or '-'}")
+    scene, error, _ = core.scrape_scene(
+        base_url, scraper_id, title, url, timeout, include_image=True)
+    if not scene:
+        raise core.OrchestratorError(
+            f"scraper {scraper_id} returned no result: {error or 'empty'}")
+    log(
+        f"apply scrape result scene={scene_id} scraper={scraper_id} "
+        f"title={str(scene.get('title') or '')[:80]!r} "
+        f"urls={len(scene.get('urls') or [])} "
+        f"performers={len(scene.get('performers') or [])} "
+        f"tags={len(scene.get('tags') or [])} "
+        f"studio={(scene.get('studio') or {}).get('name')!r}"
+    )
+
+    existing_cache: Dict[str, List[str]] = {}
+
+    def existing_ids() -> Dict[str, List[str]]:
+        if not existing_cache:
+            existing_cache.update(scene_existing(base_url, scene_id, timeout))
+        return existing_cache
+
+    update: Dict[str, Any] = {"id": scene_id}
+    changes: Dict[str, Any] = {}
+
+    def apply_scalar(field: str, value: Any) -> None:
+        if field not in fields:
+            return
+        if value in (None, "", []):
+            log(f"apply scene={scene_id} {field}: skipped (scraper returned empty)")
+            return
+        update[field] = value
+        changes[field] = value
+        log(f"apply scene={scene_id} {field}: {value!r}")
+
+    apply_scalar("title", scene.get("title"))
+    apply_scalar("code", scene.get("code"))
+    apply_scalar("details", scene.get("details"))
+    apply_scalar("date", scene.get("date"))
+
+    if "urls" in fields and scene.get("urls"):
+        before = existing_ids()["urls"]
+        after = merge_values(before, scene["urls"])
+        update["urls"] = after
+        added = [value for value in after if value not in before]
+        changes["urls_added"] = added
+        log(
+            f"apply scene={scene_id} urls: keeping={len(before)} {before} "
+            f"adding={len(added)} {added}"
+        )
+    if "cover" in fields and scene.get("image"):
+        update["cover_image"] = scene["image"]
+        changes["cover_updated"] = True
+        log(f"apply scene={scene_id} cover: {scene['image']}")
+    if args.get("organized"):
+        update["organized"] = True
+        changes["organized"] = True
+        log(f"apply scene={scene_id} organized: true")
+
+    studio_name = ""
+    if "studio" in fields:
+        if exclude_studio:
+            log(f"apply scene={scene_id} studio: skipped (excluded by reviewer)")
+        else:
+            studio = scene.get("studio") or {}
+            studio_name = str(studio.get("name") or "").strip()
+            studio_name = studio_aliases.get(
+                studio_name.casefold(), studio_name)
+            if studio_name and studio_name.casefold() in banned_studios:
+                log(f"apply scene={scene_id} studio: skipped (banned) "
+                    f"{studio_name!r}")
+                studio_name = ""
+            if not studio_name:
+                log(f"apply scene={scene_id} studio: skipped (scraper returned empty)")
+            else:
+                studio_id = core.resolve_entity(
+                    base_url, "Studio", studio_name, studio.get("url"), timeout)
+                existing = existing_ids()
+                if studio_id and str(studio_id) == existing["studio_id"]:
+                    log(
+                        f"apply scene={scene_id} studio: keeping "
+                        f"{studio_name!r} id={studio_id} (already on scene)")
+                elif studio_id:
+                    update["studio_id"] = studio_id
+                    changes["studio"] = {
+                        "id": studio_id, "name": studio_name}
+                    log(f"apply scene={scene_id} studio: set {studio_name!r} "
+                        f"id={studio_id} (was {existing['studio_name']!r})")
+
+    performer_names: List[str] = []
+    performer_ids: List[str] = []
+    performer_add_names: Dict[str, str] = {}
+    if "performers" in fields:
+        if not add_performers:
+            log(f"apply scene={scene_id} performers: additions disabled")
+        existing_performer_ids = existing_ids()["performer_ids"]
+        for performer in (scene.get("performers") or []) if add_performers else []:
+            name = str((performer or {}).get("name") or "").strip()
+            if not name:
+                continue
+            if core.name_key(name) in excluded_performers:
+                log(f"apply scene={scene_id} performer: skipped (excluded) {name!r}")
+                continue
+            performer_names.append(name)
+            identifier = core.resolve_entity(
+                base_url, "Performer", name, (performer or {}).get("url"),
+                timeout)
+            if identifier and identifier not in performer_ids:
+                performer_ids.append(identifier)
+                if identifier in existing_performer_ids:
+                    log(f"apply scene={scene_id} performer: keeping {name!r} "
+                        f"id={identifier} (already on scene)")
+                else:
+                    performer_add_names[identifier] = name
+                    log(f"apply scene={scene_id} performer: add {name!r} "
+                        f"id={identifier}")
+
+    if "tags" in fields:
+        name_keys = {core.normalize_name(name) for name in performer_names}
+        if studio_name:
+            name_keys.add(core.normalize_name(studio_name))
+        existing_tag_ids = existing_ids()["tag_ids"]
+        tag_ids = []
+        tag_add_names: Dict[str, str] = {}
+        tags_as_performers = apply_config.get("tags_as_performers", True)
+        for tag in (scene.get("tags") or []) if add_tags else []:
+            raw_name = str((tag or {}).get("name") or "")
+            if (core.name_key(raw_name) in excluded_tags
+                    or core.name_key(" ".join(raw_name.replace("-", " ").split()))
+                    in excluded_tags):
+                continue
+            name = core.normalize_tag(raw_name, apply_config, name_keys)
+            if not name or core.name_key(name) in excluded_tags:
+                continue
+            # A tag such as "anita-bellini" may really be a performer name.
+            # Only promote it when it is a multi-word/hyphenated name and an
+            # exact (or unambiguous alias) performer match exists.
+            person_name = " ".join(name.replace("-", " ").split())
+            if tags_as_performers and len(person_name.split()) >= 2:
+                person = core.find_one(
+                    base_url, "Performer", person_name, timeout)
+                if person and person.get("id"):
+                    identifier = str(person["id"])
+                    if identifier not in performer_ids:
+                        performer_ids.append(identifier)
+                    if person_name not in performer_names:
+                        performer_names.append(person_name)
+                    if identifier in existing_ids()["performer_ids"]:
+                        log(f"apply scene={scene_id} tag {raw_name!r} maps to "
+                            f"performer {person_name!r}: keeping (already on scene)")
+                    else:
+                        log(f"apply scene={scene_id} tag {raw_name!r} maps to "
+                            f"performer {person_name!r}: add")
+                    continue
+            identifier = core.resolve_entity(
+                base_url, "Tag", name, None, timeout)
+            if identifier and identifier not in tag_ids:
+                tag_ids.append(identifier)
+                if identifier in existing_tag_ids:
+                    log(f"apply scene={scene_id} tag: keeping {name!r} "
+                        f"id={identifier} (already on scene)")
+                else:
+                    tag_add_names[identifier] = name
+                    log(f"apply scene={scene_id} tag: add {name!r} "
+                        f"id={identifier}")
+        if tag_ids or delete_tag_ids:
+            # sceneUpdate replaces the whole tag list, so merge with the
+            # scene's existing tags instead of dropping them.
+            existing = existing_ids()
+            merged_tag_ids = merge_values(existing["tag_ids"], tag_ids)
+            if delete_tag_ids:
+                merged_tag_ids = [
+                    tag_id for tag_id in merged_tag_ids
+                    if tag_id not in delete_tag_ids
+                ]
+            removed_tag_ids = [
+                tag_id for tag_id in existing["tag_ids"]
+                if tag_id not in merged_tag_ids
+            ]
+            update["tag_ids"] = merged_tag_ids
+            changes["tags_added"] = [
+                tag_add_names.get(tag_id)
+                or existing["tag_names"].get(tag_id, tag_id)
+                for tag_id in tag_ids
+                if tag_id not in existing["tag_ids"]
+            ]
+            changes["tags_removed"] = [
+                existing["tag_names"].get(tag_id, tag_id)
+                for tag_id in removed_tag_ids
+            ]
+            log(
+                f"apply scene={scene_id} tags: before={len(existing['tag_ids'])} "
+                f"after={len(merged_tag_ids)} "
+                f"added={changes['tags_added']} "
+                f"removed={changes['tags_removed']}"
+            )
+
+    if performer_ids or delete_performer_ids:
+        existing = existing_ids()
+        merged_performer_ids = merge_values(
+            existing["performer_ids"], performer_ids)
+        if delete_performer_ids:
+            merged_performer_ids = [
+                performer_id for performer_id in merged_performer_ids
+                if performer_id not in delete_performer_ids
+            ]
+        removed_performer_ids = [
+            performer_id for performer_id in existing["performer_ids"]
+            if performer_id not in merged_performer_ids
+        ]
+        update["performer_ids"] = merged_performer_ids
+        changes["performers_added"] = [
+            performer_add_names.get(performer_id)
+            or existing["performer_names"].get(performer_id, performer_id)
+            for performer_id in performer_ids
+            if performer_id not in existing["performer_ids"]
+        ]
+        changes["performers_removed"] = [
+            existing["performer_names"].get(performer_id, performer_id)
+            for performer_id in removed_performer_ids
+        ]
+        log(
+            f"apply scene={scene_id} performers: "
+            f"before={len(existing['performer_ids'])} "
+            f"after={len(merged_performer_ids)} "
+            f"added={changes['performers_added']} "
+            f"removed={changes['performers_removed']}"
+        )
+
+    mutation = """
+      mutation($input: SceneUpdateInput!) {
+        sceneUpdate(input: $input) { id }
+      }
+    """
+    log(
+        f"apply scene={scene_id} sceneUpdate input="
+        f"{json.dumps({key: value for key, value in update.items() if key != 'cover_image'}, ensure_ascii=False)}"
+    )
+    result = core.graphql(base_url, mutation, {"input": update}, timeout=timeout)
+    if result.get("errors"):
+        log(f"apply scene={scene_id} FAILED errors={json.dumps(result['errors'])}")
+        raise core.OrchestratorError(
+            "sceneUpdate failed: " + json.dumps(result["errors"]))
+    log(
+        f"applied scene={scene_id} scraper={scraper_id} "
+        f"fields={sorted(fields)} changes={json.dumps(changes, ensure_ascii=False)}"
+    )
+    return {
+        "scene_id": scene_id,
+        "scraper": scraper_id,
+        "fields": sorted(fields),
+        "changes": changes,
+        "update": {
+            key: value for key, value in update.items()
+            if key not in ("cover_image",)
+        },
+        "cover_updated": bool(update.get("cover_image")),
+        "organized": bool(update.get("organized")),
+    }
+
+
+def main() -> int:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError as exc:
+        answer(error=f"invalid input: {exc}")
+        return 0
+    args = payload.get("args") or {}
+    connection = payload.get("server_connection") or {}
+    mode = str(args.get("mode") or "").strip().lower()
+    try:
+        if mode == "preview":
+            answer(output=preview(connection, args))
+        elif mode == "bulk_list":
+            answer(output=bulk_list(connection, args))
+        elif mode == "scan":
+            answer(output=scan(connection, args))
+        elif mode == "scan_status":
+            answer(output=scan_status(connection, args))
+        elif mode == "scan_stop":
+            answer(output=scan_stop(connection, args))
+        elif mode == "review_get":
+            answer(output=review_get(connection, args))
+        elif mode == "review_mark":
+            answer(output=review_mark(connection, args))
+        elif mode == "candidate_image":
+            answer(output=candidate_image(connection, args))
+        elif mode == "apply":
+            result = apply_selected(connection, args)
+            try:
+                mark_scene_status(str(args.get("scene_id") or ""), "applied")
+            except Exception as exc:  # never fail the apply over bookkeeping
+                log(f"could not record applied scene: {exc}")
+            answer(output=result)
+        else:
+            answer(error=f"unknown mode: {mode}")
+    except Exception as exc:
+        log(f"error: {exc}")
+        answer(error=f"{type(exc).__name__}: {exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

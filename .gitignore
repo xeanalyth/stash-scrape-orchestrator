@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Runtime state written next to the installed plugin.
+plugin/scan-state.json
+plugin/scan-state.tmp
+plugin/applied.json
+plugin/applied.tmp
+plugin/skipped.json
+plugin/skipped.tmp
+
+# Editor / OS junk
+.DS_Store
+.idea/
+.vscode/

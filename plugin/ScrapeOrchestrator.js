@@ -1,0 +1,1674 @@
+/**
+ * Scrape Orchestrator UI.
+ *
+ * Adds a "Scrape preview" button to scene pages.  The backend runs the
+ * prioritised scraper tiers, then this UI shows the current values beside the
+ * proposed values.  Nothing is written until the user ticks fields and
+ * presses Apply; the backend writes through Stash's sceneUpdate mutation.
+ *
+ * No external dependencies beyond the Stash PluginApi.
+ */
+(function () {
+  "use strict";
+  if (window.__ScrapeOrchestratorLoaded) return;
+  window.__ScrapeOrchestratorLoaded = true;
+
+  const api = window.PluginApi;
+  if (!api || !api.React || !api.patch || typeof api.patch.after !== "function") {
+    return;
+  }
+  const React = api.React;
+  const h = React.createElement;
+  const PLUGIN_ID = "ScrapeOrchestrator";
+
+  const COLORS = {
+    bg: "var(--bs-body-bg, #1f1e1d)",
+    panel: "var(--bs-secondary-bg, #282726)",
+    line: "var(--bs-border-color, #403e3c)",
+    text: "var(--bs-body-color, #cecdc3)",
+    muted: "var(--bs-secondary-color, #9a9892)",
+    accent: "var(--bs-primary, #4385be)",
+    ok: "#879a39",
+    warn: "#d0a215",
+    error: "#d14d41",
+  };
+
+  const S = {
+    button: {
+      position: "fixed", right: "24px", bottom: "82px", zIndex: 2147483000,
+      padding: "9px 13px", border: `1px solid ${COLORS.line}`,
+      borderRadius: "10px", background: COLORS.panel, color: COLORS.text,
+      font: "13px/1.3 system-ui, sans-serif", cursor: "pointer",
+      boxShadow: "0 4px 20px rgba(0,0,0,.35)",
+    },
+    overlay: {
+      position: "fixed", inset: 0, zIndex: 2147483001,
+      background: "rgba(0,0,0,.67)", display: "flex",
+      alignItems: "center", justifyContent: "center", padding: "18px",
+    },
+    modal: {
+      width: "min(1120px, 96vw)", maxHeight: "88vh", overflow: "auto",
+      background: COLORS.bg, color: COLORS.text, border: `1px solid ${COLORS.line}`,
+      borderRadius: "14px", boxShadow: "0 24px 80px rgba(0,0,0,.65)",
+      font: "13px/1.45 system-ui, sans-serif",
+    },
+    header: {
+      display: "flex", alignItems: "center", justifyContent: "space-between",
+      gap: "12px", padding: "14px 18px", borderBottom: `1px solid ${COLORS.line}`,
+      position: "sticky", top: 0, background: COLORS.bg, zIndex: 2,
+    },
+    body: { padding: "14px 18px 18px" },
+    row: {
+      display: "grid", gridTemplateColumns: "24px 110px minmax(0,1fr) minmax(0,1fr)",
+      gap: "10px", alignItems: "start", padding: "8px 0",
+      borderBottom: `1px solid ${COLORS.line}`,
+    },
+    cell: { minWidth: 0, overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
+    muted: { color: COLORS.muted },
+    candidate: {
+      display: "flex", gap: "10px", alignItems: "baseline", width: "100%",
+      textAlign: "left", padding: "8px 10px", marginBottom: "6px",
+      background: "transparent", color: COLORS.text,
+      border: `1px solid ${COLORS.line}`, borderRadius: "8px", cursor: "pointer",
+    },
+    candidateActive: { borderColor: COLORS.accent, background: "rgba(67,133,190,.12)" },
+    button: {
+      padding: "8px 14px", borderRadius: "8px", border: `1px solid ${COLORS.line}`,
+      background: COLORS.panel, color: COLORS.text, cursor: "pointer",
+      font: "13px/1.2 system-ui, sans-serif",
+    },
+    primary: {
+      padding: "8px 14px", borderRadius: "8px", border: "1px solid transparent",
+      background: COLORS.accent, color: "#fff", cursor: "pointer",
+      font: "13px/1.2 system-ui, sans-serif", fontWeight: 600,
+    },
+    error: { color: COLORS.error, whiteSpace: "pre-wrap" },
+    ok: { color: COLORS.ok },
+  };
+
+  async function gql(query, variables) {
+    const response = await fetch("/graphql", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables: variables || {} }),
+    });
+    const data = await response.json();
+    if (data.errors && data.errors.length) {
+      throw new Error(data.errors.map((e) => e.message).join("; "));
+    }
+    return data.data;
+  }
+
+  async function runOperation(args) {
+    const data = await gql(
+      `mutation($a: Map) {
+        runPluginOperation(plugin_id: "${PLUGIN_ID}", args: $a)
+      }`,
+      { a: args },
+    );
+    // Stash returns the plugin's answer object directly for runPluginOperation
+    // (it is not wrapped in an extra {output: ...} envelope).
+    let result = data && data.runPluginOperation;
+    if (typeof result === "string") {
+      try { result = JSON.parse(result); } catch (_) { /* leave as text */ }
+    }
+    if (result && result.error) {
+      throw new Error(String(result.error));
+    }
+    if (result && Object.prototype.hasOwnProperty.call(result, "output")) {
+      return result.output;
+    }
+    return result;
+  }
+
+  function sceneIdFromProps(props) {
+    if (props && props.id) return String(props.id);
+    if (props && props.match && props.match.params && props.match.params.id) {
+      return String(props.match.params.id);
+    }
+    const match = window.location.pathname.match(/\/scenes\/(\d+)/);
+    return match ? match[1] : null;
+  }
+
+  function text(value) {
+    if (value == null || value === "") return "";
+    if (Array.isArray(value)) {
+      return value.map((item) => text(item && (item.name || item.title) || item)).join(", ");
+    }
+    if (typeof value === "object") {
+      return value.name || value.title || JSON.stringify(value);
+    }
+    return String(value);
+  }
+
+  function sameValue(a, b) {
+    return text(a).trim() === text(b).trim();
+  }
+
+  function fieldRows(current, candidate) {
+    const rows = [];
+    const formatValue = (key, value) => (
+      key === "urls" && Array.isArray(value) ? value.join("\n") : text(value)
+    );
+    const isEmptyValue = (value) => {
+      if (value == null) return true;
+      if (Array.isArray(value)) return value.length === 0;
+      if (typeof value === "string") return value.trim() === "";
+      return false;
+    };
+    const add = (key, label, currentValue, proposedValue, kind) => {
+      if (sameValue(currentValue, proposedValue)) return;
+      rows.push({
+        key, label, kind: kind || "text",
+        current: formatValue(key, currentValue),
+        proposed: formatValue(key, proposedValue),
+        // Don't replace an existing value with nothing just because the
+        // scraper returned no data for this field.
+        checked: !(isEmptyValue(proposedValue) && !isEmptyValue(currentValue)),
+      });
+    };
+    const entityKey = (value) => String(value || "")
+      .toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const currentEntitySet = (items) => {
+      const ids = new Set();
+      const names = new Set();
+      for (const item of items || []) {
+        if (item && item.id) ids.add(String(item.id));
+        const name = item && (item.name || item.title);
+        if (name) names.add(entityKey(name));
+      }
+      return { ids, names };
+    };
+    const hasNewEntity = (currentItems, proposedItems) => {
+      const currentSet = currentEntitySet(currentItems);
+      return (proposedItems || []).some((item) => {
+        if (!item) return false;
+        if (item.id && currentSet.ids.has(String(item.id))) return false;
+        const name = item.matched_name || item.name || item.title || item;
+        return !currentSet.names.has(entityKey(name));
+      });
+    };
+    const addMeta = (key, label, currentValue, proposedValue, checked) => {
+      if (isEmptyValue(currentValue) && isEmptyValue(proposedValue)) return;
+      rows.push({
+        key, label, kind: "meta",
+        current: formatValue(key, currentValue),
+        proposed: formatValue(key, proposedValue),
+        checked: Boolean(checked) && !(
+          isEmptyValue(proposedValue) && !isEmptyValue(currentValue)),
+      });
+    };
+    const studioChanged = (() => {
+      if (!candidate.studio_match) return false;
+      const currentStudio = current.studio || {};
+      const match = candidate.studio_match;
+      if (currentStudio.id && match.id &&
+          String(currentStudio.id) === String(match.id)) return false;
+      const currentName = entityKey(currentStudio.name);
+      const proposedName = entityKey(match.matched_name || match.name);
+      return !currentName || currentName !== proposedName;
+    })();
+    // Title is useful to see even when it already matches.
+    rows.push({
+      key: "title", label: "Title", kind: "text",
+      current: formatValue("title", current.title),
+      proposed: formatValue("title", candidate.title),
+      checked: !sameValue(current.title, candidate.title)
+        && !(isEmptyValue(candidate.title) && !isEmptyValue(current.title)),
+    });
+    add("code", "Code", current.code, candidate.code);
+    add("date", "Date", current.date, candidate.date);
+    add("details", "Details", current.details, candidate.details, "long");
+    const currentUrls = Array.isArray(current.urls) ? current.urls : [];
+    const candidateUrls = Array.isArray(candidate.urls) ? candidate.urls : [];
+    const newUrls = candidateUrls.filter((url) => !currentUrls.includes(url));
+    if (currentUrls.length || candidateUrls.length) {
+      rows.push({
+        key: "urls", label: "URLs", kind: "meta",
+        current: formatValue("urls", currentUrls),
+        proposed: formatValue("urls", candidateUrls),
+        checked: newUrls.length > 0,
+      });
+    }
+    addMeta("studio", "Studio", current.studio && current.studio.name,
+            candidate.studio && candidate.studio.name, studioChanged);
+    addMeta("performers", "Performers", current.performers, candidate.performers,
+            hasNewEntity(current.performers, candidate.performers));
+    addMeta("tags", "Tags", current.tags,
+            candidate.tag_matches || candidate.tags,
+            hasNewEntity(current.tags, candidate.tag_matches || candidate.tags));
+    return rows;
+  }
+
+  function Thumb({ src, label, selected, onClick }) {
+    const [failed, setFailed] = React.useState(false);
+    const style = {
+      width: "100%", height: "105px", objectFit: "cover",
+      borderRadius: "8px", display: "block",
+      border: selected ? `3px solid ${COLORS.ok}` : `1px solid ${COLORS.line}`,
+      background: COLORS.panel, cursor: onClick ? "pointer" : "default",
+      boxSizing: "border-box",
+    };
+    return h("div", {
+      style: { minWidth: 0, cursor: onClick ? "pointer" : "default" },
+      onClick,
+      title: onClick ? "Click to use this image" : "",
+    },
+      h("div", { style: { ...S.muted, fontSize: "12px", marginBottom: "4px" } }, label),
+      src && !failed
+        ? h("img", { src, alt: label, style, onError: () => setFailed(true) })
+        : h("div", {
+            style: { ...style, display: "flex", alignItems: "center",
+              justifyContent: "center", color: COLORS.muted, fontSize: "12px" },
+          }, src ? "Image unavailable" : "No image yet"));
+  }
+
+  function UrlLine({ url, matched, isNew, muted }) {
+    const color = matched ? COLORS.ok : muted ? COLORS.muted : COLORS.text;
+    return h("div", {
+      title: url,
+      style: {
+        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        color, padding: "1px 0",
+      },
+    },
+      url,
+      isNew && h("span", {
+        style: { color: COLORS.warn, fontSize: "10px", fontWeight: 700, marginLeft: "6px" },
+      }, "NEW"));
+  }
+
+  function Pill({ label, kind, detail, excluded, onClick }) {
+    const isDelete = kind === "delete";
+    const isPlain = kind === "plain";
+    const baseColor = isDelete ? COLORS.error
+      : isPlain ? COLORS.muted
+      : kind === "create" || kind === "new" ? COLORS.warn
+      : kind === "banned" ? COLORS.error
+      : kind === "none" ? COLORS.muted : COLORS.ok;
+    const color = excluded ? COLORS.muted : baseColor;
+    const badge = isDelete ? "DELETE"
+      : isPlain ? ""
+      : kind === "new" ? "NEW"
+      : kind === "create" ? "will create"
+      : kind === "banned" ? "banned"
+      : kind === "none" ? "none" : "match";
+    return h("span", {
+      title: onClick ? `${detail || ""} — click to toggle` : (detail || ""),
+      onClick: onClick ? (ev) => { ev.stopPropagation(); onClick(); } : undefined,
+      style: {
+        display: "inline-flex", alignItems: "center", gap: "7px",
+        padding: "4px 9px", borderRadius: "999px",
+        border: `1px solid ${color}`, background: `${color}1f`,
+        color: excluded ? COLORS.muted : COLORS.text,
+        fontSize: "12px", opacity: excluded ? 0.55 : 1,
+        cursor: onClick ? "pointer" : "default",
+        userSelect: "none",
+      },
+    },
+      h("span", {
+        style: { textDecoration: excluded ? "line-through" : "none" },
+      }, label),
+      !isPlain && h("span", {
+        style: { color, fontSize: "10px", fontWeight: 700, textTransform: "uppercase" },
+      }, badge));
+  }
+
+  function CandidateButton({ candidate, active, onClick }) {
+    const title = candidate.title || "(no title)";
+    const performers = (candidate.performers || []).map((p) => p.name).join(", ");
+    return h("button", {
+      type: "button",
+      onClick,
+      style: active ? { ...S.candidate, ...S.candidateActive } : S.candidate,
+    },
+      h("span", { style: { minWidth: "46px", fontWeight: 600, color: COLORS.accent } },
+        Number(candidate.score || 0).toFixed(3)),
+      h("span", { style: { minWidth: "124px", color: COLORS.muted } }, candidate.scraper),
+      h("span", { style: { flex: 1, minWidth: 0 } },
+        h("div", null, title),
+        h("div", { style: { ...S.muted, fontSize: "12px" } },
+          [candidate.date, candidate.studio && candidate.studio.name, performers]
+            .filter(Boolean).join(" · ")),
+      ),
+    );
+  }
+
+  function DiffTable({ rows, setRows }) {
+    if (!rows.length) {
+      return h("div", { style: S.muted }, "No changed fields in this result.");
+    }
+    return h("div", null,
+      h("div", { style: { ...S.row, ...S.muted, fontWeight: 600 } },
+        h("span"), h("span", null, "Field"), h("span", null, "Current"),
+        h("span", null, "Proposed")),
+      rows.map((row, index) => h("div", { key: row.key, style: S.row },
+        h("input", {
+          type: "checkbox",
+          checked: row.checked,
+          onChange: (event) => {
+            const next = rows.slice();
+            next[index] = { ...row, checked: event.target.checked };
+            setRows(next);
+          },
+        }),
+        h("span", { style: { fontWeight: 600 } }, row.label),
+        h("span", { style: { ...S.cell, ...S.muted } }, row.current || "—"),
+        h("span", { style: S.cell }, row.proposed || "—"),
+      )),
+    );
+  }
+
+  function ScrapePanel({ sceneId }) {
+    const [open, setOpen] = React.useState(false);
+    const [loading, setLoading] = React.useState(false);
+    const [applying, setApplying] = React.useState(false);
+    const [markOrganized, setMarkOrganized] = React.useState(false);
+    const [error, setError] = React.useState("");
+    const [preview, setPreview] = React.useState(null);
+    const [selected, setSelected] = React.useState(0);
+    const [rows, setRows] = React.useState([]);
+
+    const candidate = preview && preview.candidates[selected];
+
+    React.useEffect(() => {
+      if (!candidate || !preview) {
+        setRows([]);
+        return;
+      }
+      setRows(fieldRows(preview.scene || {}, candidate));
+    }, [candidate && candidate.scraper, preview]);
+
+    const load = async () => {
+      setOpen(true);
+      setLoading(true);
+      setError("");
+      setPreview(null);
+      setSelected(0);
+      try {
+        const data = await runOperation({ mode: "preview", scene_id: sceneId });
+        if (!data || !data.candidates || !data.candidates.length) {
+          throw new Error("No scraper returned a candidate.");
+        }
+        setPreview(data);
+        setSelected(0);
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    const apply = async () => {
+      if (!candidate || !preview) return;
+      const fields = rows.filter((row) => row.checked).map((row) => row.key);
+      if (coverChoice === "scraper") fields.push("cover");
+      if (!fields.length && !markOrganized) {
+        setError("Tick at least one field, or Mark scene organized, to apply.");
+        return;
+      }
+      setApplying(true);
+      setError("");
+      try {
+        await runOperation({
+          mode: "apply",
+          scene_id: sceneId,
+          scraper: candidate.scraper,
+          title: preview.source_title,
+          url: candidate.source_url || preview.source_url,
+          fields,
+          organized: markOrganized,
+          excluded_performers: excludedPerformers,
+          excluded_tags: excludedTags,
+          exclude_studio: excludeStudio,
+        });
+        setOpen(false);
+        window.location.reload();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+        setApplying(false);
+      }
+    };
+
+    const close = () => {
+      if (applying) return;
+      setOpen(false);
+      setError("");
+    };
+
+    const panelButton = {
+      display: "inline-flex", alignItems: "center",
+      width: "auto", maxWidth: "max-content", alignSelf: "flex-start",
+      padding: "6px 10px", borderRadius: "8px",
+      border: `1px solid ${COLORS.line}`, background: COLORS.panel,
+      color: COLORS.text, font: "12px/1.2 system-ui, sans-serif",
+      cursor: "pointer", whiteSpace: "nowrap",
+    };
+    const button = h("button", {
+      type: "button",
+      style: panelButton,
+      onClick: load,
+      title: "Preview metadata from prioritised scrapers before applying",
+    }, "Scrape preview");
+    const buttonRow = h("div", {
+      style: { display: "flex", justifyContent: "flex-end", margin: "12px 0" },
+    }, button);
+
+    if (!open) return buttonRow;
+
+    return h(React.Fragment, null,
+      buttonRow,
+      h("div", { style: S.overlay, onMouseDown: (e) => {
+        if (e.target === e.currentTarget) close();
+      } },
+        h("div", { style: S.modal, onMouseDown: (e) => e.stopPropagation() },
+          h("div", { style: S.header },
+            h("div", null,
+              h("div", { style: { fontWeight: 700, fontSize: "15px" } },
+                "Scrape preview"),
+              h("div", { style: { ...S.muted, fontSize: "12px" } },
+                `scene ${sceneId} · nothing is written until you apply`),
+            ),
+            h("button", { type: "button", style: S.button, onClick: close },
+              "Close"),
+          ),
+          h("div", { style: S.body },
+            loading && h("div", null, "Searching prioritised scrapers…"),
+            error && h("div", { style: { ...S.error, marginBottom: "10px" } }, error),
+            preview && h("div", null,
+              h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px, 390px) minmax(0,1fr)", gap: "18px" } },
+                h("div", null,
+                  h("div", { style: { ...S.muted, marginBottom: "8px" } },
+                    `${preview.candidates.length} candidate(s); best ${preview.best_scraper || "—"}`),
+                  preview.candidates.map((item, index) =>
+                    h(CandidateButton, {
+                      key: `${item.scraper}-${index}`,
+                      candidate: item,
+                      active: index === selected,
+                      onClick: () => setSelected(index),
+                    })),
+                ),
+                h("div", null,
+                  candidate && h("div", null,
+                    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "8px", flexWrap: "wrap" } },
+                      h("span", { style: { color: COLORS.accent, fontWeight: 700 } },
+                        Number(candidate.score || 0).toFixed(3)),
+                      h("span", { style: S.muted },
+                        `${candidate.scraper} · ${candidate.seconds}s · ${candidate.tier}`),
+                    ),
+                    h("div", { style: { ...S.muted, marginBottom: "10px" } },
+                      candidate.reason || ""),
+                    h(DiffTable, { rows, setRows }),
+                    h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
+                      h("label", { style: { display: "flex", gap: "6px", alignItems: "center", ...S.muted } },
+                        h("input", {
+                          type: "checkbox", checked: markOrganized,
+                          onChange: (e) => setMarkOrganized(e.target.checked),
+                        }),
+                        "Mark scene organized after apply"),
+                      h("div", { style: { display: "flex", gap: "8px" } },
+                        h("button", { type: "button", style: S.button, onClick: close }, "Cancel"),
+                        h("button", {
+                          type: "button", style: applying ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" } : S.primary, disabled: applying,
+                          onClick: apply,
+                        }, applying ? "Applying" : "Apply selected"),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const PAGE_PATH = "/scrapeorchestrator";
+
+  function navigate(url) {
+    history.pushState({}, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: {} }));
+  }
+
+  function BulkReview({ onClose, fullPage }) {
+    const [state, setState] = React.useState(null);
+    const [error, setError] = React.useState("");
+    const [showForm, setShowForm] = React.useState(false);
+    const [scope, setScope] = React.useState("missing");
+    const [folder, setFolder] = React.useState("/data/media/Adult/2026");
+    const [limit, setLimit] = React.useState(50);
+    const [index, setIndex] = React.useState(0);
+    const [current, setCurrent] = React.useState(null);
+    const [selected, setSelected] = React.useState(0);
+    const [rows, setRows] = React.useState([]);
+    const [applying, setApplying] = React.useState(false);
+    const [markOrganized, setMarkOrganized] = React.useState(false);
+    const [candidateImage, setCandidateImage] = React.useState("");
+    const imageCache = React.useRef({});
+
+    const refresh = async () => {
+      try {
+        const data = await runOperation({ mode: "scan_status" });
+        setState(data || { status: "none", items: [] });
+        setError("");
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    React.useEffect(() => {
+      refresh();
+      const timer = setInterval(refresh, 2000);
+      return () => clearInterval(timer);
+    }, []);
+
+    const pending = (state && state.items) || [];
+    const item = pending[index] || null;
+
+    React.useEffect(() => {
+      if (index > Math.max(0, pending.length - 1)) {
+        setIndex(Math.max(0, pending.length - 1));
+      }
+    }, [pending.length]);
+
+    React.useEffect(() => {
+      setCurrent(null);
+      setRows([]);
+      setSelected(0);
+      if (!item) return;
+      let cancelled = false;
+      runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
+        if (cancelled) return;
+        setCurrent(data);
+        const preview = data.preview || {};
+        const candidate = (preview.candidates || [])[0] || {};
+        setRows(fieldRows(preview.scene || {}, candidate));
+      }).catch((exc) => {
+        if (!cancelled) setError(String(exc && exc.message || exc));
+      });
+      return () => { cancelled = true; };
+    }, [item && item.id]);
+
+    const preview = current && current.preview;
+    const candidate = preview && (preview.candidates || [])[selected];
+    const externalUrl = candidate
+      ? (candidate.source_url || (candidate.urls || [])[0] || preview.source_url)
+      : preview && preview.source_url;
+
+    const hasReviewChanges = Boolean(markOrganized)
+      || coverChoice === "scraper"
+      || deleteTags.length > 0
+      || deletePerformers.length > 0
+      || rows.some((row) => row.checked);
+    const nothingToChange = Boolean(current && candidate) && !hasReviewChanges;
+
+    React.useEffect(() => {
+      setCandidateImage("");
+      setCoverChoice("current");
+      setExcludedPerformers([]);
+      setExcludedTags([]);
+      setExcludeStudio(false);
+      setDeletePerformers([]);
+      setDeleteTags([]);
+      if (!item || !candidate || !preview) return;
+      const key = `${item.id}:${candidate.scraper}`;
+      if (imageCache.current[key]) {
+        setCandidateImage(imageCache.current[key]);
+        return;
+      }
+      let cancelled = false;
+      runOperation({
+        mode: "candidate_image",
+        scraper: candidate.scraper,
+        title: preview.source_title,
+        url: candidate.source_url || preview.source_url,
+      }).then((data) => {
+        if (cancelled) return;
+        const src = data && data.image;
+        if (src) {
+          imageCache.current[key] = src;
+          setCandidateImage(src);
+        }
+      }).catch(() => {});
+      return () => { cancelled = true; };
+    }, [item && item.id, candidate && candidate.scraper,
+        candidate && candidate.source_url,
+        preview && preview.source_url]);
+
+    const choose = (nextIndex) => {
+      setSelected(nextIndex);
+      if (preview) {
+        setRows(fieldRows(preview.scene || {},
+          (preview.candidates || [])[nextIndex] || {}));
+      }
+    };
+
+    const start = async () => {
+      setError("");
+      setShowForm(false);
+      try {
+        await gql(
+          `mutation($p: ID!, $t: String!, $a: Map) {
+            runPluginTask(plugin_id: $p, task_name: $t, args_map: $a)
+          }`,
+          {
+            p: PLUGIN_ID,
+            t: "Scan scenes",
+            a: {
+              mode: "scan",
+              scope,
+              folder,
+              limit: String(limit),
+            },
+          },
+        );
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const mark = async (status) => {
+      if (!item) return;
+      try {
+        await runOperation({ mode: "review_mark", scene_id: item.id, status });
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const apply = async () => {
+      if (!candidate || !preview || !item) return;
+      const fields = rows.filter((row) => row.checked).map((row) => row.key);
+      if (coverChoice === "scraper" && !fields.includes("cover")) {
+        fields.push("cover");
+      }
+      if (!fields.length && !markOrganized) {
+        // Nothing to apply: treat the button as "Next".
+        await mark("skipped");
+        return;
+      }
+      setApplying(true);
+      setError("");
+      try {
+        await runOperation({
+          mode: "apply",
+          scene_id: item.id,
+          scraper: candidate.scraper,
+          title: preview.source_title,
+          url: candidate.source_url || preview.source_url,
+          fields,
+          organized: markOrganized,
+        });
+        await mark("applied");
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      } finally {
+        setApplying(false);
+      }
+    };
+
+    const counts = (state && state.counts) || {};
+    const progress = state && state.total
+      ? Math.min(1, (state.scanned || 0) / state.total) : 0;
+
+    const outerStyle = fullPage
+      ? {
+          position: "fixed", inset: 0, zIndex: 2147483000,
+          padding: "18px", overflow: "auto", background: COLORS.bg,
+        }
+      : S.overlay;
+    const innerStyle = fullPage
+      ? { ...S.modal, width: "min(1400px, 100%)", maxHeight: "none", margin: "0 auto" }
+      : S.modal;
+    return h("div", { style: outerStyle, onMouseDown: fullPage ? undefined : (e) => {
+      if (e.target === e.currentTarget) onClose();
+    } },
+      h("div", { style: innerStyle, onMouseDown: (e) => e.stopPropagation() },
+        h("div", { style: S.header },
+          h("div", null,
+            h("div", { style: { fontWeight: 700, fontSize: "15px" } },
+              "Bulk scrape review"),
+            h("div", { style: { ...S.muted, fontSize: "12px" } },
+              "Scan runs in the background; you can close this and come back.")),
+          h("button", { type: "button", style: S.button, onClick: onClose },
+            fullPage ? "Back to scenes" : "Close"),
+        ),
+        h("div", { style: S.body },
+          error && h("div", { style: { ...S.error, marginBottom: "10px" } }, error),
+          (!state || state.status === "none" || showForm) && h("div", null,
+            h("div", { style: { display: "grid", gap: "10px", maxWidth: "620px" } },
+              h("label", null, "Scope",
+                h("select", {
+                  value: scope, onChange: (e) => setScope(e.target.value),
+                  style: { marginLeft: "10px", padding: "5px" },
+                },
+                  h("option", { value: "missing" }, "Missing metadata"),
+                  h("option", { value: "unorganized" }, "Unorganized (organized = No)"),
+                  h("option", { value: "all" }, "All scenes"))),
+              h("label", null, "Folder contains",
+                h("input", {
+                  value: folder, onChange: (e) => setFolder(e.target.value),
+                  style: { marginLeft: "10px", padding: "5px", minWidth: "360px" },
+                })),
+              h("label", null, "Limit",
+                h("input", {
+                  type: "number", min: 1, max: 200, value: limit,
+                  onChange: (e) => setLimit(Number(e.target.value) || 1),
+                  style: { marginLeft: "10px", padding: "5px", width: "100px" },
+                })),
+              h("div", { style: { display: "flex", gap: "8px", marginTop: "8px" } },
+                h("button", { type: "button", style: S.primary, onClick: start },
+                  "Start scan"),
+                state && state.status !== "none" && h("button", {
+                  type: "button", style: S.button,
+                  onClick: () => setShowForm(false),
+                }, "Back to review")),
+            ),
+          ),
+          state && state.status !== "none" && !showForm && h("div", null,
+            h("div", { style: { display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap", marginBottom: "10px" } },
+              h("span", null, `Scan: ${state.status}`),
+              h("span", { style: S.muted },
+                `${state.scanned || 0} / ${state.total || 0} scanned`),
+              Object.keys(counts).length > 0 && h("span", { style: S.muted },
+                Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(" · ")),
+              h("button", { type: "button", style: S.button,
+                onClick: () => setShowForm(true) }, "New scan")),
+            h("div", { style: { height: "6px", background: COLORS.line, borderRadius: "3px", overflow: "hidden", marginBottom: "14px" } },
+              h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } })),
+            pending.length === 0 && h("div", { style: S.muted },
+              state.status === "running"
+                ? "Scan is running; results will appear here as they finish."
+                : "No pending results. Start a new scan to review more scenes."),
+            pending.length > 0 && h("div", null,
+              h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } },
+                h("button", { type: "button", style: S.button,
+                  disabled: index <= 0,
+                  onClick: () => setIndex(Math.max(0, index - 1)) }, "Previous"),
+                h("button", { type: "button", style: S.button,
+                  disabled: index >= pending.length - 1,
+                  onClick: () => setIndex(index + 1) }, "Next"),
+                h("button", { type: "button", style: S.button,
+                  onClick: () => mark("skipped") }, "Skip"),
+                h("span", { style: S.muted },
+                  `${index + 1} / ${pending.length}`)),
+              h("div", { style: { ...S.muted, marginBottom: "8px" } },
+                item.file || item.title || `scene ${item.id}`),
+              current && preview && h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px, 390px) minmax(0,1fr)", gap: "18px" } },
+                h("div", null,
+                  (preview.candidates || []).map((cand, i) =>
+                    h(CandidateButton, {
+                      key: `${cand.scraper}-${i}`,
+                      candidate: cand,
+                      active: i === selected,
+                      onClick: () => choose(i),
+                    })),
+                ),
+                h("div", null,
+                  candidate && h("div", null,
+                    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "8px", flexWrap: "wrap" } },
+                      h("span", { style: { color: COLORS.accent, fontWeight: 700 } },
+                        Number(candidate.score || 0).toFixed(3)),
+                      h("span", { style: S.muted },
+                        `${candidate.scraper} · ${candidate.seconds}s · ${candidate.tier}`)),
+                    h("div", { style: { ...S.muted, marginBottom: "10px" } },
+                      candidate.reason || ""),
+                    h(DiffTable, { rows, setRows }),
+                    nothingToChange && h("div", {
+                      style: { ...S.muted, marginTop: "12px" },
+                    }, "Nothing to review — everything already matches."),
+                    h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
+                      h("label", { style: { display: "flex", gap: "6px", alignItems: "center", ...S.muted } },
+                        h("input", {
+                          type: "checkbox", checked: markOrganized,
+                          onChange: (e) => setMarkOrganized(e.target.checked),
+                        }),
+                        "Mark scene organized after apply"),
+                      h("div", { style: { display: "flex", gap: "8px" } },
+                        h("button", { type: "button", style: S.button,
+                          onClick: () => mark("skipped") }, "Skip this"),
+                        h("button", {
+                          type: "button", style: applying
+                            ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" }
+                            : nothingToChange ? S.button : S.primary,
+                          disabled: applying,
+                          onClick: apply,
+                        }, applying ? "Applying" : nothingToChange ? "Next" : "Apply selected & next")),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  class OrchestratorErrorBoundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { error: null };
+    }
+    static getDerivedStateFromError(error) {
+      return { error };
+    }
+    render() {
+      if (this.state.error) {
+        return h("div", { style: { padding: "20px", color: COLORS.error } },
+          h("h2", null, "Scrape Orchestrator error"),
+          h("pre", { style: { whiteSpace: "pre-wrap" } },
+            String(this.state.error && (this.state.error.stack || this.state.error))));
+      }
+      return this.props.children;
+    }
+  }
+
+  function BulkPage() {
+    const [state, setState] = React.useState(null);
+    const [error, setError] = React.useState("");
+    const [scope, setScope] = React.useState("unorganized");
+    const [folder, setFolder] = React.useState("/data/media/Adult/2026");
+    const [limit, setLimit] = React.useState(50);
+    const [index, setIndex] = React.useState(0);
+    const [current, setCurrent] = React.useState(null);
+    const [selected, setSelected] = React.useState(0);
+    const [rows, setRows] = React.useState([]);
+    const [applying, setApplying] = React.useState(false);
+    const [markOrganized, setMarkOrganized] = React.useState(false);
+    const [candidateImage, setCandidateImage] = React.useState("");
+    const [coverChoice, setCoverChoice] = React.useState("current");
+    const [excludedPerformers, setExcludedPerformers] = React.useState([]);
+    const [excludedTags, setExcludedTags] = React.useState([]);
+    const [excludeStudio, setExcludeStudio] = React.useState(false);
+    const [deletePerformers, setDeletePerformers] = React.useState([]);
+    const [deleteTags, setDeleteTags] = React.useState([]);
+    const [applyStatus, setApplyStatus] = React.useState(null);
+    const imageCache = React.useRef({});
+
+    const refresh = async () => {
+      try {
+        const data = await runOperation({ mode: "scan_status" });
+        setState(data || { status: "none", items: [] });
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    React.useEffect(() => {
+      refresh();
+      const timer = setInterval(refresh, 2000);
+      return () => clearInterval(timer);
+    }, []);
+
+    const pending = (state && state.items) || [];
+    const item = pending[index] || null;
+
+    React.useEffect(() => {
+      if (index > Math.max(0, pending.length - 1)) {
+        setIndex(Math.max(0, pending.length - 1));
+      }
+    }, [pending.length]);
+
+    React.useEffect(() => {
+      setCurrent(null);
+      setRows([]);
+      setSelected(0);
+      if (!item) return;
+      let cancelled = false;
+      runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
+        if (cancelled) return;
+        setCurrent(data);
+        const preview = data.preview || {};
+        const candidate = (preview.candidates || [])[0] || {};
+        setRows(fieldRows(preview.scene || {}, candidate));
+      }).catch((exc) => {
+        if (!cancelled) setError(String(exc && exc.message || exc));
+      });
+      return () => { cancelled = true; };
+    }, [item && item.id]);
+
+    const preview = current && current.preview;
+    const candidate = preview && (preview.candidates || [])[selected];
+    const externalUrl = candidate
+      ? (candidate.source_url || (candidate.urls || [])[0] || preview.source_url)
+      : preview && preview.source_url;
+
+    const hasReviewChanges = Boolean(markOrganized)
+      || coverChoice === "scraper"
+      || rows.some((row) => row.checked);
+    const nothingToChange = Boolean(current && candidate) && !hasReviewChanges;
+
+    React.useEffect(() => {
+      setCandidateImage("");
+      if (!item || !candidate || !preview) return;
+      const key = `${item.id}:${candidate.scraper}`;
+      if (imageCache.current[key]) {
+        setCandidateImage(imageCache.current[key]);
+        return;
+      }
+      let cancelled = false;
+      runOperation({
+        mode: "candidate_image",
+        scraper: candidate.scraper,
+        title: preview.source_title,
+        url: candidate.source_url || preview.source_url,
+      }).then((data) => {
+        if (cancelled) return;
+        const src = data && data.image;
+        if (src) {
+          imageCache.current[key] = src;
+          setCandidateImage(src);
+        }
+      }).catch(() => {});
+      return () => { cancelled = true; };
+    }, [item && item.id, candidate && candidate.scraper,
+        candidate && candidate.source_url,
+        preview && preview.source_url]);
+
+    const choose = (nextIndex) => {
+      setSelected(nextIndex);
+      if (preview) {
+        setRows(fieldRows(preview.scene || {},
+          (preview.candidates || [])[nextIndex] || {}));
+      }
+    };
+
+    const start = async () => {
+      setError("");
+      setApplyStatus(null);
+      try {
+        await gql(
+          `mutation($p: ID!, $t: String!, $a: Map) {
+            runPluginTask(plugin_id: $p, task_name: $t, args_map: $a)
+          }`,
+          {
+            p: PLUGIN_ID,
+            t: "Scan scenes",
+            a: { mode: "scan", scope, folder, limit: String(limit) },
+          },
+        );
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const mark = async (status) => {
+      if (!item) return;
+      try {
+        await runOperation({ mode: "review_mark", scene_id: item.id, status });
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const apply = () => {
+      if (!candidate || !preview || !item) return;
+      const fields = rows
+        .filter((row) => row.checked
+          || (row.key === "tags" && deleteTags.length)
+          || (row.key === "performers" && deletePerformers.length))
+        .map((row) => row.key);
+      if (coverChoice === "scraper" && !fields.includes("cover")) {
+        fields.push("cover");
+      }
+      if (deleteTags.length && !fields.includes("tags")) fields.push("tags");
+      if (deletePerformers.length && !fields.includes("performers")) {
+        fields.push("performers");
+      }
+      if (!fields.length && !markOrganized) {
+        // Nothing to apply: treat the button as "Next".
+        mark("skipped");
+        return;
+      }
+      const target = item;
+      const targetCandidate = candidate;
+      const targetPreview = preview;
+      const label = target.file || target.title || `scene ${target.id}`;
+      setApplying(true);
+      setError("");
+      setApplyStatus({ kind: "pending", text: `Applying ${targetCandidate.scraper} to ${label}…` });
+
+      // Run in the background: the reviewer stays usable and the result is
+      // reported in the status bar, red on failure.
+      (async () => {
+        try {
+          const result = await runOperation({
+            mode: "apply",
+            scene_id: target.id,
+            scraper: targetCandidate.scraper,
+            title: targetPreview.source_title,
+            url: targetCandidate.source_url || targetPreview.source_url,
+            fields,
+            organized: markOrganized,
+            excluded_performers: excludedPerformers,
+            excluded_tags: excludedTags,
+            exclude_studio: excludeStudio,
+            add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
+            add_performers: Boolean(
+              (rows.find((row) => row.key === "performers") || {}).checked),
+            delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
+            delete_performers: deletePerformers
+              .map((person) => person.id).filter(Boolean),
+          });
+          await runOperation({ mode: "review_mark", scene_id: target.id, status: "applied" });
+          await refresh();
+          const changes = (result && result.changes) || {};
+          const parts = [];
+          if (changes.title) parts.push("title");
+          if ((changes.urls_added || []).length) {
+            parts.push(`urls +${changes.urls_added.length}`);
+          }
+          if (changes.studio) parts.push(`studio ${changes.studio.name}`);
+          if ((changes.tags_added || []).length) {
+            parts.push(`tags +${changes.tags_added.length}`);
+          }
+          if ((changes.tags_removed || []).length) {
+            parts.push(`tags -${changes.tags_removed.length}`);
+          }
+          if ((changes.performers_added || []).length) {
+            parts.push(`performers +${changes.performers_added.length}`);
+          }
+          if ((changes.performers_removed || []).length) {
+            parts.push(`performers -${changes.performers_removed.length}`);
+          }
+          if (changes.cover_updated) parts.push("cover");
+          if (changes.organized) parts.push("organized");
+          setApplyStatus({
+            kind: "done",
+            text: `Applied ${targetCandidate.scraper} to ${label}`
+              + (parts.length ? ` — ${parts.join(", ")}` : "") + ".",
+          });
+        } catch (exc) {
+          setApplyStatus({
+            kind: "error",
+            text: `Apply failed for ${label}: ${String(exc && exc.message || exc)}`,
+          });
+        } finally {
+          setApplying(false);
+        }
+      })();
+    };
+
+    const counts = (state && state.counts) || {};
+    const progress = state && state.total
+      ? Math.min(1, (state.scanned || 0) / state.total) : 0;
+    const card = {
+      background: COLORS.panel,
+      border: `1px solid ${COLORS.line}`,
+      borderRadius: "10px",
+      padding: "14px",
+      marginBottom: "16px",
+    };
+    const fieldRow = {
+      display: "grid",
+      gridTemplateColumns: "26px 110px minmax(0,1fr) minmax(0,1fr)",
+      gap: "10px",
+      alignItems: "start",
+      padding: "8px 0",
+      borderBottom: `1px solid ${COLORS.line}`,
+    };
+    const pageButton = {
+      ...S.button, position: "static", right: "auto", bottom: "auto",
+      zIndex: "auto", boxShadow: "none",
+    };
+    const toggleValue = (value, list, setList) => {
+      setList(list.includes(value)
+        ? list.filter((item) => item !== value)
+        : [...list, value]);
+    };
+    const proposedCell = (row) => {
+      const keyOf = (value) => String(value || "")
+        .toLowerCase().replace(/[^a-z0-9]+/g, "");
+      if (row.key === "title") {
+        const same = sameValue((preview.scene || {}).title, candidate.title);
+        return h("span", { style: same ? { color: COLORS.ok } : S.cell },
+          row.proposed || "—");
+      }
+      if (row.key === "urls") {
+        const currentUrls = ((preview.scene || {}).urls) || [];
+        const candidateUrls = (candidate.urls || []);
+        const currentSet = new Set(currentUrls);
+        const matched = candidateUrls.filter((url) => currentSet.has(url));
+        const newUrls = candidateUrls.filter((url) => !currentSet.has(url));
+        if (!candidateUrls.length) return h("span", { style: { ...S.muted } }, "—");
+        return h("div", null,
+          matched.map((url) => h(UrlLine, { key: url, url, matched: true })),
+          newUrls.map((url) => h(UrlLine, { key: url, url, isNew: true })));
+      }
+      if (row.key === "studio" && candidate && candidate.studio_match) {
+        const current = (preview.scene || {}).studio || {};
+        const match = candidate.studio_match;
+        const label = match.matched_name || match.name;
+        const same = (current.id && match.id &&
+                      String(current.id) === String(match.id))
+          || (current.name && keyOf(current.name) === keyOf(label));
+        return same
+          ? h("span", { style: { color: COLORS.ok } }, label)
+          : h(Pill, {
+              label,
+              kind: match.banned ? "banned" : match.exists ? "match" : "create",
+              detail: match.name,
+              excluded: excludeStudio,
+              onClick: () => setExcludeStudio((value) => !value),
+            });
+      }
+      if (row.key === "performers" && candidate && (candidate.performers || []).length) {
+        const currentPerformers = (preview.scene || {}).performers || [];
+        const currentIds = new Set(currentPerformers
+          .map((person) => person && person.id).filter(Boolean).map(String));
+        const currentNames = new Set(currentPerformers
+          .map((person) => keyOf(person && person.name)).filter(Boolean));
+        const matching = [];
+        const newPeople = [];
+        for (const person of candidate.performers) {
+          const name = person.matched_name || person.name;
+          const onScene = (person.id && currentIds.has(String(person.id)))
+            || currentNames.has(keyOf(name));
+          if (onScene) matching.push(name);
+          else newPeople.push(person);
+        }
+        return h("div", null,
+          matching.length
+            ? h("div", { style: { color: COLORS.ok } }, matching.join(", "))
+            : h("div", { style: { ...S.muted } }, "—"),
+          newPeople.length > 0 && h("div", {
+            style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" },
+          },
+            newPeople.map((person) =>
+              h(Pill, {
+                key: person.id || person.name,
+                label: person.matched_name || person.name,
+                kind: person.exists ? "match" : "create",
+                detail: person.source === "tag" ? "from tag" : "performer",
+                excluded: excludedPerformers.includes(person.name),
+                onClick: () => toggleValue(person.name, excludedPerformers, setExcludedPerformers),
+              }))));
+      }
+      if (row.key === "tags" && candidate && (candidate.tag_matches || []).length) {
+        const currentTags = (preview.scene || {}).tags || [];
+        const currentIds = new Set(currentTags
+          .map((tag) => tag && tag.id).filter(Boolean).map(String));
+        const currentNames = new Set(currentTags
+          .map((tag) => keyOf(tag && tag.name)).filter(Boolean));
+        const matching = [];
+        const newTags = [];
+        for (const tag of candidate.tag_matches) {
+          const name = tag.matched_name || tag.name;
+          const onScene = (tag.id && currentIds.has(String(tag.id)))
+            || currentNames.has(keyOf(name));
+          if (onScene) matching.push(name);
+          else newTags.push(tag);
+        }
+        return h("div", null,
+          matching.length
+            ? h("div", { style: { color: COLORS.ok } }, matching.join(", "))
+            : h("div", { style: { ...S.muted } }, "—"),
+          newTags.length > 0 && h("div", {
+            style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" },
+          },
+            newTags.map((tag) =>
+              h(Pill, {
+                key: `tag:${tag.id || tag.name}`,
+                label: tag.matched_name || tag.name,
+                kind: "new",
+                detail: tag.name,
+                excluded: excludedTags.includes(tag.name),
+                onClick: () => toggleValue(tag.name, excludedTags, setExcludedTags),
+              }))));
+      }
+      return row.proposed || "—";
+    };
+
+    const deleteItemKey = (item) => String(
+      (item && (item.id || item.name)) || "");
+    const isDeleteMarked = (item, list) => list.some(
+      (entry) => deleteItemKey(entry) === deleteItemKey(item));
+    const toggleDelete = (item, list, setList) => {
+      const key = deleteItemKey(item);
+      setList(list.some((entry) => deleteItemKey(entry) === key)
+        ? list.filter((entry) => deleteItemKey(entry) !== key)
+        : [...list, item]);
+    };
+
+    const currentCell = (row) => {
+      const keyOf = (value) => String(value || "")
+        .toLowerCase().replace(/[^a-z0-9]+/g, "");
+      if (row.key === "title") {
+        const same = sameValue((preview.scene || {}).title, candidate.title);
+        return h("span", { style: same ? { color: COLORS.ok } : S.cell },
+          row.current || "—");
+      }
+      if (row.key === "urls") {
+        const currentUrls = ((preview.scene || {}).urls) || [];
+        const candidateUrls = (candidate.urls || []);
+        const candidateSet = new Set(candidateUrls);
+        const matched = currentUrls.filter((url) => candidateSet.has(url));
+        const currentOnly = currentUrls.filter((url) => !candidateSet.has(url));
+        if (!currentUrls.length) return h("span", { style: { ...S.muted } }, "—");
+        return h("div", null,
+          matched.map((url) => h(UrlLine, { key: url, url, matched: true })),
+          currentOnly.map((url) => h(UrlLine, { key: url, url, muted: true })));
+      }
+      if (row.key === "studio" && candidate && candidate.studio_match) {
+        const current = (preview.scene || {}).studio || {};
+        const match = candidate.studio_match;
+        const label = match.matched_name || match.name;
+        const same = (current.id && match.id &&
+                      String(current.id) === String(match.id))
+          || (current.name && keyOf(current.name) === keyOf(label));
+        return h("span", { style: same ? { color: COLORS.ok } : S.muted },
+          row.current || "—");
+      }
+      if (row.key === "performers") {
+        const currentPeople = (preview.scene || {}).performers || [];
+        const proposed = candidate.performers || [];
+        const ids = new Set(proposed.map((p) => p.id).filter(Boolean).map(String));
+        const names = new Set(proposed.map((p) => keyOf(p.matched_name || p.name)).filter(Boolean));
+        if (!currentPeople.length) return h("span", { style: { ...S.muted } }, "—");
+        const matching = [];
+        const currentOnly = [];
+        for (const person of currentPeople) {
+          const name = person.name || "";
+          const shared = (person.id && ids.has(String(person.id)))
+            || names.has(keyOf(name));
+          if (shared) matching.push(name);
+          else currentOnly.push(person);
+        }
+        return h("div", null,
+          h("div", { style: matching.length ? { color: COLORS.ok } : S.muted },
+            matching.length ? matching.join(", ") : "—"),
+          currentOnly.length > 0 && h("div", {
+            style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" },
+          },
+            currentOnly.map((person, i) => {
+              const name = person.name || "";
+              const marked = isDeleteMarked(person, deletePerformers);
+              return h(Pill, {
+                key: person.id || name || i,
+                label: name,
+                kind: marked ? "delete" : "plain",
+                detail: marked ? "Will be removed" : "On scene, not in scrape result",
+                onClick: () => toggleDelete(person, deletePerformers, setDeletePerformers),
+              });
+            })));
+      }
+      if (row.key === "tags") {
+        const currentTags = (preview.scene || {}).tags || [];
+        const proposed = candidate.tag_matches || candidate.tags || [];
+        const ids = new Set(proposed.map((t) => t.id).filter(Boolean).map(String));
+        const names = new Set(proposed.map((t) => keyOf(t.matched_name || t.name)).filter(Boolean));
+        if (!currentTags.length) return h("span", { style: { ...S.muted } }, "—");
+        const matching = [];
+        const currentOnly = [];
+        for (const tag of currentTags) {
+          const name = tag.name || "";
+          const shared = (tag.id && ids.has(String(tag.id)))
+            || names.has(keyOf(name));
+          if (shared) matching.push(name);
+          else currentOnly.push(tag);
+        }
+        return h("div", null,
+          h("div", { style: matching.length ? { color: COLORS.ok } : S.muted },
+            matching.length ? matching.join(", ") : "—"),
+          currentOnly.length > 0 && h("div", {
+            style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" },
+          },
+            currentOnly.map((tag, i) => {
+              const name = tag.name || "";
+              const marked = isDeleteMarked(tag, deleteTags);
+              return h(Pill, {
+                key: tag.id || name || i,
+                label: name,
+                kind: marked ? "delete" : "plain",
+                detail: marked ? "Will be removed" : "On scene, not in scrape result",
+                onClick: () => toggleDelete(tag, deleteTags, setDeleteTags),
+              });
+            })));
+      }
+      return h("span", { style: { ...S.cell, ...S.muted } }, row.current || "—");
+    };
+
+    return h("div", { style: { padding: "18px", maxWidth: "1500px", margin: "0 auto" } },
+      h("div", { style: { marginBottom: "14px" } },
+        h("h2", { style: { margin: 0, color: COLORS.text } }, "Scrape Orchestrator"),
+        h("div", { style: S.muted }, "Prioritised scrapers with review before apply."),
+        h("div", { style: { ...S.muted, fontSize: "12px", marginTop: "4px" } },
+          state
+            ? `Backend: ${state.status || "?"} · ${state.scanned || 0}/${state.total || 0} scanned · ${pending.length} pending`
+            : "Reading scan state…"),
+        error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
+
+      state && state.status !== "none" && h("section", { style: card },
+        h("div", { style: { display: "flex", gap: "14px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } },
+          h("strong", null, `Scan: ${state.status}`),
+          h("span", { style: S.muted }, `${state.scanned || 0} / ${state.total || 0} scanned`),
+          Object.keys(counts).length > 0 && h("span", { style: S.muted },
+            Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(" · ")),
+          state.status === "running" && h("button", {
+            type: "button", style: { ...pageButton, marginLeft: "auto" },
+            onClick: async () => {
+              try {
+                await runOperation({ mode: "scan_stop" });
+                await refresh();
+              } catch (exc) {
+                setError(String(exc && exc.message || exc));
+              }
+            },
+          }, "Stop scan")),
+        h("div", { style: { height: "8px", background: COLORS.line, borderRadius: "4px", overflow: "hidden" } },
+          h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } }))),
+
+      h("section", { style: card },
+        h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Review results"),
+        pending.length === 0
+          ? h("div", { style: S.muted },
+              state && state.status === "running"
+                ? "Scanning… results appear here as each scene finishes."
+                : "No pending results. Set a folder below and start a scan.")
+          : h("div", null,
+              item && h("div", { style: { marginTop: "16px", paddingTop: "14px", borderTop: `1px solid ${COLORS.line}` } },
+                h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "10px" } },
+                  h("button", { type: "button", style: pageButton, disabled: index <= 0,
+                    onClick: () => setIndex(Math.max(0, index - 1)) }, "Previous"),
+                  h("button", { type: "button", style: pageButton, disabled: index >= pending.length - 1,
+                    onClick: () => setIndex(index + 1) }, "Next"),
+                  h("button", { type: "button", style: pageButton,
+                    onClick: () => mark("skipped") }, "Skip"),
+                  h("span", { style: S.muted }, `${index + 1} / ${pending.length}`),
+                  h("span", { style: S.muted }, item.file || item.title || `scene ${item.id}`)),
+                current && preview
+                  ? h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px,390px) minmax(0,1fr)", gap: "18px" } },
+                      h("div", null,
+                        candidate && h("div", {
+                          style: { padding: "10px", marginBottom: "12px", borderRadius: "8px", border: `1px solid ${COLORS.line}`, background: COLORS.panel },
+                        },
+                          h("div", { style: { display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" } },
+                            h("span", { style: { color: COLORS.accent, fontWeight: 700 } }, Number(candidate.score || 0).toFixed(3)),
+                            h("span", { style: S.muted }, candidate.scraper)),
+                          candidate.title && h("div", { style: { fontWeight: 600, marginTop: "6px" } }, candidate.title),
+                          h("div", { style: { ...S.muted, marginTop: "4px" } },
+                            [candidate.date, candidate.studio && candidate.studio.name].filter(Boolean).join(" · ")),
+                          candidate.details && h("div", { style: { marginTop: "6px", maxHeight: "110px", overflow: "auto" } }, candidate.details),
+                          candidate.reason && h("div", { style: { ...S.muted, marginTop: "6px" } }, candidate.reason)),
+                        (preview.candidates || []).map((cand, i) =>
+                          h(CandidateButton, {
+                            key: `${cand.scraper}-${i}`,
+                            candidate: cand,
+                            active: i === selected,
+                            onClick: () => choose(i),
+                          }))),
+                      h("div", null,
+                        candidate && h("div", null,
+                          h("div", { style: { fontWeight: 700, marginBottom: "8px" } }, "Proposed changes"),
+                          h("div", { style: fieldRow },
+                            h("span"), h("span", { style: { fontWeight: 600 } }, "Field"),
+                            h("span", { style: S.muted }, "Current"), h("span", null, "Proposed")),
+                          h("div", { style: fieldRow },
+                            h("input", {
+                              type: "checkbox",
+                              checked: coverChoice === "scraper",
+                              onChange: (e) => setCoverChoice(e.target.checked ? "scraper" : "current"),
+                            }),
+                            h("span", { style: { fontWeight: 600 } }, "Cover"),
+                            h("div", { style: S.cell },
+                              h(Thumb, {
+                                src: `/scene/${item.id}/screenshot`,
+                                label: "Current scene",
+                                selected: coverChoice === "current",
+                                onClick: () => setCoverChoice("current"),
+                              }),
+                              h("div", { style: { marginTop: "4px", fontSize: "12px" } },
+                                h("a", {
+                                  href: `/scenes/${item.id}`,
+                                  target: "_blank",
+                                  rel: "noopener",
+                                  style: { color: COLORS.accent },
+                                }, "Open in Stash")),
+                              ((preview.scene || {}).stash_ids || []).length > 0
+                                && h("div", {
+                                  style: { display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" },
+                                },
+                                  ((preview.scene || {}).stash_ids || []).map((stash, index) => {
+                                    const endpoint = String(stash.endpoint || "");
+                                    const label = /stashdb/i.test(endpoint) ? "StashDB"
+                                      : /theporndb/i.test(endpoint) ? "ThePornDB"
+                                      : (endpoint.replace(/^https?:\/\//, "").split("/")[0] || "Stash-box");
+                                    return h("span", {
+                                      key: `${endpoint}:${stash.stash_id || index}`,
+                                      title: `${endpoint} ${stash.stash_id || ""}`.trim(),
+                                      style: {
+                                        display: "inline-flex", alignItems: "center",
+                                        padding: "3px 8px", borderRadius: "999px",
+                                        border: `1px solid ${COLORS.accent}`,
+                                        color: COLORS.accent, fontSize: "11px",
+                                      },
+                                    }, label);
+                                  }))),
+                            h("div", { style: S.cell },
+                              h(Thumb, {
+                                src: candidateImage,
+                                label: `Scraper: ${candidate.scraper}`,
+                                selected: coverChoice === "scraper",
+                                onClick: () => setCoverChoice("scraper"),
+                              }),
+                              externalUrl && h("div", { style: { marginTop: "4px", fontSize: "12px" } },
+                                h("a", {
+                                  href: externalUrl,
+                                  target: "_blank",
+                                  rel: "noopener noreferrer",
+                                  style: { color: COLORS.accent },
+                                }, "Open external site")))),
+                          rows.map((row, i) => h("div", { key: row.key, style: fieldRow },
+                            h("input", {
+                              type: "checkbox",
+                              checked: row.checked
+                                || (row.key === "tags" && deleteTags.length > 0)
+                                || (row.key === "performers" && deletePerformers.length > 0),
+                              onChange: (e) => {
+                                if (!e.target.checked) {
+                                  if (row.key === "tags") setDeleteTags([]);
+                                  if (row.key === "performers") setDeletePerformers([]);
+                                }
+                                const next = rows.slice();
+                                next[i] = { ...row, checked: e.target.checked };
+                                setRows(next);
+                              },
+                            }),
+                            h("span", { style: { fontWeight: 600 } }, row.label),
+                            h("div", { style: S.cell }, currentCell(row)),
+                            h("div", { style: S.cell }, proposedCell(row)))),
+                          nothingToChange && h("div", {
+                            style: { ...S.muted, marginTop: "12px" },
+                          }, "Nothing to review — everything already matches."),
+                          h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
+                            h("label", { style: { display: "flex", gap: "6px", alignItems: "center", ...S.muted } },
+                              h("input", {
+                                type: "checkbox", checked: markOrganized,
+                                onChange: (e) => setMarkOrganized(e.target.checked),
+                              }),
+                              "Mark scene organized after apply"),
+                            h("div", { style: { display: "flex", gap: "8px" } },
+                              h("button", { type: "button", style: pageButton,
+                                onClick: () => mark("skipped") }, "Skip this"),
+                              h("button", { type: "button", style: applying
+                                ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" }
+                                : nothingToChange ? S.button : S.primary,
+                                disabled: applying,
+                                onClick: apply },
+                                applying ? "Applying" : nothingToChange ? "Next" : "Apply selected & next"))))))
+                  : h("div", { style: S.muted }, "Loading preview…")))),
+      applyStatus && h("div", {
+        style: {
+          marginTop: "14px",
+          padding: "10px 14px",
+          borderRadius: "8px",
+          borderLeft: `4px solid ${applyStatus.kind === "error" ? COLORS.error : applyStatus.kind === "done" ? COLORS.ok : COLORS.accent}`,
+          background: applyStatus.kind === "error" ? "rgba(209,77,65,.12)" : applyStatus.kind === "done" ? "rgba(135,154,57,.12)" : "rgba(67,133,190,.12)",
+          color: applyStatus.kind === "error" ? COLORS.error : COLORS.text,
+          fontWeight: 600,
+        },
+      },
+        h("span", null, applyStatus.text),
+        h("button", {
+          type: "button",
+          style: { ...pageButton, marginLeft: "12px", padding: "3px 8px" },
+          onClick: () => setApplyStatus(null),
+        }, "Dismiss")),
+      h("section", { style: card },
+        h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Scan folder"),
+        h("div", { style: { display: "flex", gap: "14px", alignItems: "end", flexWrap: "wrap" } },
+          h("label", null, "Scope",
+            h("select", {
+              value: scope, onChange: (e) => setScope(e.target.value),
+              style: { display: "block", marginTop: "4px", padding: "6px" },
+            },
+              h("option", { value: "unorganized" }, "Unorganized (organized = No)"),
+              h("option", { value: "missing" }, "Missing metadata"),
+              h("option", { value: "all" }, "All scenes"))),
+          h("label", null, "Folder contains",
+            h("input", {
+              value: folder, onChange: (e) => setFolder(e.target.value),
+              style: { display: "block", marginTop: "4px", padding: "6px", minWidth: "360px" },
+            })),
+          h("label", null, "Limit",
+            h("input", {
+              type: "number", min: 1, max: 200, value: limit,
+              onChange: (e) => setLimit(Number(e.target.value) || 1),
+              style: { display: "block", marginTop: "4px", padding: "6px", width: "100px" },
+            })),
+          h("button", { type: "button", style: S.primary, onClick: start },
+            "Start scan")),
+        error && h("div", { style: { ...S.error, marginTop: "10px" } }, error)),
+    );
+  }
+
+  function BulkLauncher() {
+    const [visible, setVisible] = React.useState(
+      /^\/scenes\/?$/.test(window.location.pathname));
+    const [open, setOpen] = React.useState(false);
+
+    React.useEffect(() => {
+      const update = () => setVisible(/^\/scenes\/?$/.test(window.location.pathname));
+      const openHandler = () => setOpen(true);
+      if (api.Event && typeof api.Event.addEventListener === "function") {
+        api.Event.addEventListener("stash:location", update);
+      }
+      window.addEventListener("scrape-orchestrator:open", openHandler);
+      update();
+      return () => {
+        if (api.Event && typeof api.Event.removeEventListener === "function") {
+          api.Event.removeEventListener("stash:location", update);
+        }
+        window.removeEventListener("scrape-orchestrator:open", openHandler);
+      };
+    }, []);
+
+    if (!visible) return null;
+    return open ? h(BulkReview, { fullPage: true, onClose: () => setOpen(false) }) : null;
+  }
+
+  api.patch.after("ScenePage", function (props, _next, result) {
+    const sceneId = sceneIdFromProps(props);
+    if (!sceneId) return result;
+    return h(React.Fragment, null, result,
+      h(ScrapePanel, { key: sceneId, sceneId }));
+  });
+
+  let hasPage = false;
+  if (api.register && typeof api.register.route === "function") {
+    function OrchestratorPage() {
+      return h(OrchestratorErrorBoundary, null, h(BulkPage));
+    }
+    try {
+      api.register.route(PAGE_PATH, OrchestratorPage);
+      hasPage = true;
+    } catch (_) {
+      hasPage = false;
+    }
+  }
+
+  if (!hasPage && api.ReactDOM && typeof api.ReactDOM.render === "function") {
+    const root = document.createElement("div");
+    root.id = "scrape-orchestrator-bulk-root";
+    document.body.appendChild(root);
+    api.ReactDOM.render(h(BulkLauncher), root);
+  }
+
+  // Top-nav entry, like Tasks Toolkit: always available, keeps Stash chrome.
+  function ensureNavEntry() {
+    const bar = document.querySelector(".top-nav .navbar-buttons");
+    if (!bar || bar.querySelector(".scrape-orchestrator-nav")) return;
+    const stats = bar.querySelector('a[href="/stats"]') || bar.querySelector('a[href$="/stats"]');
+    let before = stats;
+    while (before && before.parentNode && before.parentNode !== bar) before = before.parentNode;
+    if (!before || before.parentNode !== bar) before = null;
+    const link = document.createElement("a");
+    link.href = PAGE_PATH;
+    link.className = "nav-utility scrape-orchestrator-nav";
+    link.title = "Scrape Orchestrator";
+    link.setAttribute("aria-label", "Scrape Orchestrator");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "minimal d-flex align-items-center h-100 btn btn-primary";
+    button.textContent = "Scrape";
+    link.appendChild(button);
+    link.addEventListener("click", (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
+      ev.preventDefault();
+      navigate(PAGE_PATH);
+    });
+    bar.insertBefore(link, before);
+  }
+  ensureNavEntry();
+
+  // Put an entry in the Scenes list toolbar, beside Scene Toolkit's entry.
+  function ensureToolbarEntry() {
+    if (!/^\/scenes\/?$/.test(window.location.pathname)) return;
+    const bar = document.querySelector(".filtered-list-toolbar");
+    if (!bar || bar.querySelector(".scrape-orchestrator-entries")) return;
+    const group = document.createElement("span");
+    group.className = "scrape-orchestrator-entries";
+    group.style.display = "inline-flex";
+    group.style.gap = "6px";
+    group.style.marginLeft = "6px";
+    const open = (ev) => {
+      if (hasPage) {
+        if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) {
+          window.open(PAGE_PATH, "_blank", "noopener");
+        } else {
+          navigate(PAGE_PATH);
+        }
+        return;
+      }
+      window.dispatchEvent(new CustomEvent("scrape-orchestrator:open"));
+    };
+    const main = document.createElement("button");
+    main.type = "button";
+    main.className = "btn btn-secondary scrape-orchestrator-entry";
+    main.textContent = "Scrape Orchestrator";
+    main.title = "Scan scenes in the background and review scrape previews";
+    main.addEventListener("click", open);
+    const bulk = document.createElement("button");
+    bulk.type = "button";
+    bulk.className = "btn btn-secondary scrape-orchestrator-bulk-entry";
+    bulk.textContent = "Bulk scrape review";
+    bulk.title = "Review background scan results one scene at a time";
+    bulk.addEventListener("click", open);
+    group.appendChild(main);
+    group.appendChild(bulk);
+    bar.appendChild(group);
+  }
+  ensureToolbarEntry();
+  ensureNavEntry();
+  setInterval(() => { ensureNavEntry(); ensureToolbarEntry(); }, 1000);
+  if (api.Event && typeof api.Event.addEventListener === "function") {
+    api.Event.addEventListener("stash:location", ensureToolbarEntry);
+  }
+})();

@@ -1,0 +1,1107 @@
+#!/usr/bin/env python3
+"""Priority-aware scene scraping through Stash's GraphQL API.
+
+This is the CLI manager for the collection.  It does not write to the Stash
+database directly: it calls ``scrapeSingleScene`` and, with ``--apply``,
+``sceneUpdate`` so Stash hooks/plugins see the normal update event.
+
+Priority order:
+
+1. Scrapers whose name/domain appears in the filename or URL.
+2. The primary lookup sites from ``plugin/priority.toml``
+   (Pornhub, XNXX, XVideos, xHamster).
+3. The secondary collection sites from the same config.
+4. The remaining installed scene scrapers, capped by ``max_fallback``.
+
+A tier stops early when a result scores at least ``min_score``.
+
+Examples:
+
+    # Dry run: show ranked candidates for a file
+    python3 cli/scrape_orchestrator.py --file /path/to/scene.mp4
+
+    # Use a URL and title
+    python3 cli/scrape_orchestrator.py --url https://... --title "..."
+
+    # Apply the winning result to an existing Stash scene
+    python3 cli/scrape_orchestrator.py --scene-id 123 --file /path/to/scene.mp4 --apply
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import difflib
+import ipaddress
+import json
+import os
+import re
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_URL = os.environ.get("STASH_GRAPHQL_URL", "http://10.10.10.6:9999/graphql")
+DEFAULT_CONFIG = ROOT / "plugin" / "priority.toml"
+
+EXTENSION_RE = re.compile(
+    r"(?i)\.(mp4|mkv|avi|mov|wmv|m4v|webm|ts|flv|mpe?g)$")
+DOMAIN_RE = re.compile(
+    r"(?i)(?<![a-z0-9-])([a-z0-9][a-z0-9-]*\.(?:com|tube|net|org|tv|xxx|cc|co|"
+    r"club|porn|site|party|studio|me|to))(?:[/\s\]\[()]|$)")
+TITLE_NOISE_RE = re.compile(r"[\W_]+", re.UNICODE)
+BRACKET_ID_RE = re.compile(r"[\[\(\{]\s*(?:[0-9a-z_-]{4,})\s*[\]\)\}]", re.I)
+RESOLUTION_RE = re.compile(r"\b(?:2160p?|1080p?|720p?|480p?|360p?|4k|uhd)\b", re.I)
+SITE_SUFFIX_RE = re.compile(
+    r"(?i)\s*[-–—|]\s*(?:[a-z0-9-]+\.(?:com|tube|net|org|tv|xxx|cc|co|club|"
+    r"porn|site|party|studio|me|to))\s*$")
+GENERIC_TITLE_RE = re.compile(
+    r"(?i)\b(?:full[- ]length|xxx videos?|porn video|free porn|hd|4k|"
+    r"watch online|full video|porn movie|sex video)\b")
+GENERIC_TAGS = {
+    "hd", "hardcore", "sex", "porn", "xxx", "video", "adult", "streaming",
+    "free", "movie", "scene", "clips", "clip", "exclusive", "new",
+}
+TAG_NOISE_WORDS = 4
+TAG_MAX_CHARS = 30
+
+SCENE_FIELDS = """
+  title
+  code
+  date
+  urls
+  studio { name url }
+  performers { name url }
+  tags { name }
+"""
+SCENE_FIELDS_WITH_IMAGE = SCENE_FIELDS + " image"
+
+
+class OrchestratorError(RuntimeError):
+    pass
+
+
+@dataclass
+class Scraper:
+    id: str
+    name: str
+    urls: List[str]
+    supported: List[str]
+
+
+@dataclass
+class Candidate:
+    scraper: Scraper
+    tier: str
+    reason: str
+    url: Optional[str] = None
+
+
+@dataclass
+class Scored:
+    candidate: Candidate
+    scene: Dict[str, Any]
+    score: float
+    title_score: float
+    reasons: List[str]
+    seconds: float
+    error: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Stash API
+# ---------------------------------------------------------------------------
+
+
+def http_text(url: str, timeout: float = 10.0,
+              data: Optional[bytes] = None,
+              headers: Optional[Dict[str, str]] = None) -> str:
+    request = urllib.request.Request(
+        url, data=data, headers=headers or {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0 Safari/537.36"),
+            "Accept-Language": "en-US,en;q=0.9",
+        })
+    host = urllib.parse.urlsplit(url).hostname or ""
+    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+              if _local_host(host) else urllib.request.build_opener())
+    with opener.open(request, timeout=timeout) as response:
+        charset = response.headers.get_content_charset() or "utf-8"
+        return response.read().decode(charset, "replace")
+
+
+def _local_host(host: str) -> bool:
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1", "flaresolverr", "jellyfin"):
+        return True
+    if "." not in host:
+        # Docker service names such as flaresolverr.
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host.endswith(".local")
+    return address.is_loopback or address.is_private
+
+
+def is_local_url(url: str) -> bool:
+    """True for Jellyfin/local/private URLs that should not be scraped."""
+    host = urllib.parse.urlsplit(str(url or "")).hostname or ""
+    return _local_host(host)
+
+
+def graphql(base_url: str, query: str,
+            variables: Optional[Dict[str, Any]] = None,
+            timeout: float = 60.0) -> Dict[str, Any]:
+    payload = json.dumps({"query": query, "variables": variables or {}}).encode()
+    request = urllib.request.Request(
+        base_url, data=payload, headers={"Content-Type": "application/json"})
+    # The Stash API is local/private; never send it through the external proxy.
+    host = urllib.parse.urlsplit(base_url).hostname or ""
+    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+              if _local_host(host) else urllib.request.build_opener())
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        return {"errors": [{"message": f"HTTP {exc.code}"}]}
+    except Exception as exc:
+        return {"errors": [{"message": repr(exc)}]}
+
+
+def list_scrapers(base_url: str) -> List[Scraper]:
+    query = """
+      query {
+        listScrapers(types: [SCENE]) {
+          id
+          name
+          scene { urls supported_scrapes }
+        }
+      }
+    """
+    result = graphql(base_url, query, timeout=30)
+    if result.get("errors"):
+        raise OrchestratorError(
+            "could not list scrapers: " + json.dumps(result["errors"]))
+    scrapers = []
+    for item in result.get("data", {}).get("listScrapers") or []:
+        spec = item.get("scene") or {}
+        scrapers.append(Scraper(
+            id=str(item.get("id") or ""),
+            name=str(item.get("name") or ""),
+            urls=[str(url) for url in spec.get("urls") or [] if url],
+            supported=[str(s) for s in spec.get("supported_scrapes") or []],
+        ))
+    return [scraper for scraper in scrapers if scraper.id]
+
+
+def scrape_scene(base_url: str, scraper_id: str, title: str,
+                 url: Optional[str], timeout: float,
+                 include_image: bool = False) -> Tuple[Dict[str, Any], str, float]:
+    scene_input: Dict[str, Any] = {}
+    if title:
+        scene_input["title"] = title
+    if url:
+        scene_input["urls"] = [url]
+    fields = SCENE_FIELDS_WITH_IMAGE if include_image else SCENE_FIELDS
+    query = f"""
+      query($id: ID!, $input: ScrapeSingleSceneInput!) {{
+        scrapeSingleScene(source: {{scraper_id: $id}}, input: $input) {{
+          {fields}
+        }}
+      }}
+    """
+    started = time.monotonic()
+    result = graphql(base_url, query,
+                     {"id": scraper_id, "input": {"scene_input": scene_input}},
+                     timeout=timeout)
+    elapsed = time.monotonic() - started
+    scenes = (result.get("data") or {}).get("scrapeSingleScene") or []
+    errors = result.get("errors") or []
+    error = str(errors[0].get("message") or "") if errors else ""
+    for scene in scenes:
+        if isinstance(scene, dict) and (
+                scene.get("title") or scene.get("urls") or scene.get("code")):
+            return scene, error, elapsed
+    return {}, error, elapsed
+
+
+# ---------------------------------------------------------------------------
+# Config and candidate selection
+# ---------------------------------------------------------------------------
+
+
+def load_config(path: Path) -> Dict[str, Any]:
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except FileNotFoundError:
+        raise OrchestratorError(f"config not found: {path}")
+    except tomllib.TOMLDecodeError as exc:
+        raise OrchestratorError(f"invalid config {path}: {exc}")
+
+
+def normalize_name(value: str) -> str:
+    value = re.sub(r"(?i)\s*\(script\)\s*$", "", value or "")
+    return " ".join(TITLE_NOISE_RE.sub(" ", value).split()).casefold()
+
+
+def name_key(value: str) -> str:
+    """Comparison key that ignores spacing and punctuation (Old4K/Old 4K)."""
+    return re.sub(r"[^a-z0-9]+", "", normalize_name(value))
+
+
+def text_key(value: str) -> str:
+    """Comparison key that keeps word spacing but ignores punctuation/case."""
+    return " ".join(str(value or "").lower().replace("-", " ").split())
+
+
+def scraper_keys(scraper: Scraper) -> List[str]:
+    keys = {normalize_name(scraper.name), normalize_name(scraper.id)}
+    for url in scraper.urls:
+        parsed = re.sub(r"^https?://", "", url, flags=re.I)
+        host = parsed.split("/", 1)[0].lower()
+        for prefix in ("www.", "m.", "f1."):
+            if host.startswith(prefix):
+                host = host[len(prefix):]
+        if host:
+            keys.add(host)
+            keys.add(host.split(".", 1)[0])
+    return [key for key in keys if len(key) >= 3]
+
+
+def scraper_hosts(scraper: Scraper) -> List[str]:
+    hosts = []
+    for url in scraper.urls:
+        text = re.sub(r"^https?://", "", url, flags=re.I).lstrip("/")
+        host = text.split("/", 1)[0].lower()
+        if host and "." in host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def _host_matches(domain: str, host: str) -> bool:
+    if not domain or not host:
+        return False
+    return (domain == host or domain.endswith("." + host)
+            or host.endswith("." + domain))
+
+
+def resolve_entries(entries: Iterable[str],
+                    scrapers: Sequence[Scraper]) -> List[Scraper]:
+    by_id = {scraper.id.casefold(): scraper for scraper in scrapers}
+    by_name = {normalize_name(scraper.name): scraper for scraper in scrapers}
+    resolved = []
+    seen = set()
+    for entry in entries:
+        key = str(entry).casefold()
+        scraper = by_id.get(key) or by_name.get(normalize_name(str(entry)))
+        if not scraper:
+            continue
+        if scraper.id not in seen:
+            seen.add(scraper.id)
+            resolved.append(scraper)
+    return resolved
+
+
+def filename_domains(value: str) -> List[str]:
+    return [match.group(1).lower() for match in DOMAIN_RE.finditer(value or "")]
+
+
+def filename_matches(filename: str, scrapers: Sequence[Scraper],
+                     aliases: Dict[str, List[str]]) -> List[Tuple[Scraper, str]]:
+    text = (filename or "").lower()
+    normalized = normalize_name(filename)
+    matched: List[Tuple[Scraper, str, int]] = []
+    seen = set()
+
+    alias_map: Dict[str, List[str]] = {}
+    for key, values in aliases.items():
+        alias_map[str(key).casefold()] = [str(value) for value in values or []]
+
+    for alias, ids in alias_map.items():
+        if alias and alias in text:
+            for scraper in resolve_entries(ids, scrapers):
+                if scraper.id not in seen:
+                    seen.add(scraper.id)
+                    matched.append((scraper, f"filename alias: {alias}", len(alias)))
+
+    domains = filename_domains(filename)
+    for scraper in scrapers:
+        for domain in domains:
+            base = domain.split(".", 1)[0]
+            if any(_host_matches(domain, host) for host in scraper_hosts(scraper)):
+                if scraper.id not in seen:
+                    seen.add(scraper.id)
+                    matched.append((scraper, f"filename domain: {domain}", len(domain)))
+                    break
+            if base and any(base == key for key in scraper_keys(scraper)):
+                if scraper.id not in seen:
+                    seen.add(scraper.id)
+                    matched.append((scraper, f"filename site: {base}", len(base)))
+                    break
+
+    for scraper in scrapers:
+        for key in scraper_keys(scraper):
+            if len(key) < 4:
+                continue
+            pattern = r"(?<![a-z0-9])" + re.escape(key) + r"(?![a-z0-9])"
+            if re.search(pattern, normalized):
+                if scraper.id not in seen:
+                    seen.add(scraper.id)
+                    matched.append((scraper, f"filename name: {key}", len(key)))
+                break
+
+    matched.sort(key=lambda item: item[2], reverse=True)
+    return [(scraper, reason) for scraper, reason, _ in matched]
+
+
+def url_matches(url: str, scrapers: Sequence[Scraper]) -> List[Tuple[Scraper, str]]:
+    if not url:
+        return []
+    host = urllib.parse.urlsplit(url).hostname or ""
+    host = host.lower()
+    matched = []
+    for scraper in scrapers:
+        for pattern in scraper.urls:
+            pattern_lower = pattern.lower()
+            pattern_host = re.sub(r"^https?://", "", pattern_lower).split("/", 1)[0]
+            if host and (host == pattern_host or host.endswith("." + pattern_host)):
+                matched.append((scraper, f"URL match: {pattern_host}"))
+                break
+            if pattern_lower and pattern_lower in url.lower():
+                matched.append((scraper, f"URL match: {pattern}"))
+                break
+    return matched
+
+
+def _result_links(markup: str) -> List[str]:
+    links = []
+    for match in re.finditer(
+            r'<a\b[^>]*class=["\'][^"\']*result(?:__a|-link)[^"\']*["\']'
+            r'[^>]*href=["\']([^"\']+)["\']', markup, re.I | re.S):
+        links.append(match.group(1))
+    for match in re.finditer(
+            r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*'
+            r'class=["\'][^"\']*result(?:__a|-link)[^"\']*["\']',
+            markup, re.I | re.S):
+        links.append(match.group(1))
+    cleaned = []
+    for link in links:
+        link = link.replace("&amp;", "&")
+        if "uddg=" in link:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
+            link = (query.get("uddg") or [link])[0]
+        if link.startswith("//"):
+            link = "https:" + link
+        if link.startswith("http"):
+            cleaned.append(link)
+    return cleaned
+
+
+def _search_domains(title: str, config: Dict[str, Any]) -> List[str]:
+    hints = config.get("search_hints") or {}
+    if hints.get("enabled") is False:
+        return []
+    max_results = int(hints.get("max_results", 12) or 12)
+    timeout = float(hints.get("timeout_seconds", 12) or 12)
+    query = urllib.parse.quote_plus(clean_title(title) or title)
+    url = f"https://html.duckduckgo.com/html/?q={query}"
+    markup = ""
+    try:
+        markup = http_text(url, timeout=timeout)
+    except Exception:
+        markup = ""
+    if not _result_links(markup):
+        flare = str(
+            hints.get("flaresolverr_url")
+            or os.environ.get("FLARESOLVERR_URL")
+            or "http://flaresolverr:8191/v1")
+        try:
+            payload = json.dumps({
+                "cmd": "request.get",
+                "url": url,
+                "maxTimeout": int(timeout * 1000),
+            }).encode()
+            response = http_text(
+                flare, timeout=timeout + 15, data=payload,
+                headers={"Content-Type": "application/json"})
+            wrapper = json.loads(response)
+            markup = str((wrapper.get("solution") or {}).get("response") or "")
+        except Exception:
+            markup = ""
+    domains = []
+    for link in _result_links(markup):
+        host = (urllib.parse.urlsplit(link).hostname or "").lower()
+        for prefix in ("www.", "m."):
+            if host.startswith(prefix):
+                host = host[len(prefix):]
+        if host and host not in domains:
+            domains.append(host)
+        if len(domains) >= max_results:
+            break
+    return domains
+
+
+def search_hint_candidates(title: str, scrapers: Sequence[Scraper],
+                           config: Dict[str, Any],
+                           aliases: Dict[str, List[str]]) -> List[Tuple[Scraper, str]]:
+    domains = _search_domains(title, config)
+    if not domains:
+        return []
+    matches: List[Tuple[Scraper, str]] = []
+    seen = set()
+    for scraper in scrapers:
+        keys = scraper_keys(scraper)
+        for domain in domains:
+            base = domain.split(".", 1)[0]
+            if (any(_host_matches(domain, host)
+                    for host in scraper_hosts(scraper))
+                    or any(base == key for key in keys if len(key) >= 4)):
+                if scraper.id not in seen:
+                    seen.add(scraper.id)
+                    matches.append((scraper, f"search hint: {domain}"))
+                break
+    for alias, ids in (aliases or {}).items():
+        if any(alias.casefold() in domain for domain in domains):
+            for scraper in resolve_entries(ids, scrapers):
+                if scraper.id not in seen:
+                    seen.add(scraper.id)
+                    matches.append((scraper, f"search hint alias: {alias}"))
+    return matches
+
+
+def supports_title(scraper: Scraper) -> bool:
+    return not scraper.supported or any(
+        item in ("NAME", "FRAGMENT") for item in scraper.supported)
+
+
+def build_tiers(filename: Optional[str], url: Optional[str],
+                scrapers: Sequence[Scraper],
+                config: Dict[str, Any],
+                urls: Optional[Sequence[str]] = None,
+                ) -> List[Tuple[str, List[Candidate]]]:
+    priority = config.get("priority") or {}
+    aliases = config.get("site_aliases") or {}
+    source: List[Tuple[Scraper, str]] = []
+    seen = set()
+
+    scene_urls = []
+    for candidate_url in [url, *(urls or [])]:
+        candidate_url = str(candidate_url or "").strip()
+        if (candidate_url and candidate_url not in scene_urls
+                and not is_local_url(candidate_url)):
+            scene_urls.append(candidate_url)
+    for candidate_url in scene_urls:
+        for scraper, reason in url_matches(candidate_url, scrapers):
+            if scraper.id not in seen:
+                seen.add(scraper.id)
+                source.append((scraper, reason, candidate_url))
+
+    if filename:
+        for scraper, reason in filename_matches(filename, scrapers, aliases):
+            if scraper.id not in seen:
+                seen.add(scraper.id)
+                source.append((scraper, reason))
+
+    tiers: List[Tuple[str, List[Candidate]]] = []
+    if source:
+        tiers.append(("source", [
+            Candidate(s, "source", r, url=matched_url)
+            for s, r, matched_url in source
+        ]))
+
+    # Search hints are only needed when the filename/URL did not identify a
+    # source scraper.  This keeps known-site previews fast.
+    if not source:
+        hint_title = filename or url or ""
+        hints = search_hint_candidates(hint_title, scrapers, config, aliases)
+        hint_candidates = []
+        for scraper, reason in hints:
+            if scraper.id not in seen:
+                seen.add(scraper.id)
+                hint_candidates.append(Candidate(scraper, "search hints", reason))
+        if hint_candidates:
+            tiers.append(("search hints", hint_candidates))
+
+    primary = resolve_entries(priority.get("primary") or [], scrapers)
+    tiers.append(("primary", [
+        Candidate(s, "primary", "configured primary site")
+        for s in primary if s.id not in seen
+    ]))
+    seen.update(s.id for s in primary)
+
+    secondary = resolve_entries(priority.get("secondary") or [], scrapers)
+    tiers.append(("secondary", [
+        Candidate(s, "secondary", "configured secondary site")
+        for s in secondary if s.id not in seen
+    ]))
+    seen.update(s.id for s in secondary)
+
+    max_fallback = int((config.get("orchestrator") or {}).get(
+        "max_fallback", 0) or 0)
+    fallback = [
+        Candidate(s, "fallback", "remaining installed scraper")
+        for s in scrapers
+        if s.id not in seen and supports_title(s)
+    ][:max_fallback]
+    tiers.append(("fallback", fallback))
+    return [tier for tier in tiers if tier[1]]
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+
+
+def clean_title(value: str) -> str:
+    text = value or ""
+    text = EXTENSION_RE.sub("", text)
+    text = BRACKET_ID_RE.sub(" ", text)
+    text = RESOLUTION_RE.sub(" ", text)
+    text = SITE_SUFFIX_RE.sub(" ", text)
+    text = GENERIC_TITLE_RE.sub(" ", text)
+    text = text.replace("_", " ").replace(".", " ")
+    return " ".join(text.split()).strip()
+
+
+def title_tokens(value: str) -> List[str]:
+    return [token for token in normalize_name(clean_title(value)).split()
+            if len(token) > 1]
+
+
+def title_score(source: str, candidate: str) -> Tuple[float, List[str]]:
+    left = title_tokens(source)
+    right = title_tokens(candidate)
+    if not left or not right:
+        return 0.0, []
+    left_text = " ".join(left)
+    right_text = " ".join(right)
+    if left_text == right_text:
+        return 1.0, ["exact title"]
+    if left_text in right_text or right_text in left_text:
+        return 0.9, ["title contained"]
+    left_set, right_set = set(left), set(right)
+    overlap = len(left_set & right_set) / max(1, len(left_set | right_set))
+    ratio = difflib.SequenceMatcher(None, left_text, right_text).ratio()
+    score = max(overlap, ratio)
+    reasons = [f"title {score:.2f}"]
+    if overlap >= 0.6:
+        reasons.append("strong token overlap")
+    return round(score, 3), reasons
+
+
+def scene_completeness(scene: Dict[str, Any]) -> float:
+    checks = [
+        bool(scene.get("title")),
+        bool(scene.get("date")),
+        bool(scene.get("urls")),
+        bool((scene.get("studio") or {}).get("name")),
+        bool(scene.get("performers")),
+        bool(scene.get("tags")),
+    ]
+    return sum(1 for check in checks if check) / len(checks)
+
+
+def score_scene(source_title: str, source_url: Optional[str],
+                scene: Dict[str, Any]) -> Tuple[float, float, List[str]]:
+    title = str(scene.get("title") or "")
+    title_value, reasons = title_score(source_title, title)
+    if title_value < 0.25:
+        return round(title_value * 0.4, 3), title_value, reasons + ["title mismatch"]
+
+    completeness = scene_completeness(scene)
+    performer_bonus = 0.0
+    studio_bonus = 0.0
+    url_bonus = 0.0
+    source_tokens = set(title_tokens(source_title))
+
+    for performer in scene.get("performers") or []:
+        name = str((performer or {}).get("name") or "")
+        if name and set(title_tokens(name)) & source_tokens:
+            performer_bonus = 0.08
+            reasons.append(f"performer match: {name}")
+            break
+
+    studio = str((scene.get("studio") or {}).get("name") or "")
+    if studio and set(title_tokens(studio)) & source_tokens:
+        studio_bonus = 0.05
+        reasons.append(f"studio match: {studio}")
+
+    if source_url:
+        source_host = urllib.parse.urlsplit(source_url).hostname or ""
+        for result_url in scene.get("urls") or []:
+            result_host = urllib.parse.urlsplit(str(result_url)).hostname or ""
+            if source_host and result_host and (
+                    source_host == result_host
+                    or source_host.endswith("." + result_host)
+                    or result_host.endswith("." + source_host)):
+                url_bonus = 0.05
+                reasons.append("URL host match")
+                break
+
+    score = (
+        title_value * 0.70
+        + completeness * 0.12
+        + performer_bonus
+        + studio_bonus
+        + url_bonus
+    )
+    return round(min(1.0, score), 3), title_value, reasons
+
+
+# ---------------------------------------------------------------------------
+# Apply through Stash
+# ---------------------------------------------------------------------------
+
+
+def name_variants(name: str) -> List[str]:
+    """Spelling variants for names such as Old4K / Old 4K / Old4 K."""
+    base = " ".join(str(name or "").split())
+    if not base:
+        return []
+    variants = [base]
+    patterns = [
+        r"(?<=[A-Za-z])(?=[0-9])",
+        r"(?<=[0-9])(?=[A-Za-z])",
+        r"(?<=[a-z])(?=[A-Z])",
+    ]
+    combined = base
+    for pattern in patterns:
+        variant = " ".join(re.sub(pattern, " ", base).split())
+        if variant and variant not in variants:
+            variants.append(variant)
+        combined = re.sub(pattern, " ", combined)
+    combined = " ".join(combined.split())
+    if combined and combined not in variants:
+        variants.append(combined)
+    together = re.sub(r"[^A-Za-z0-9]+", "", base)
+    if together and together not in variants:
+        variants.append(together)
+    return variants
+
+
+def find_one(base_url: str, entity: str, name: str,
+             timeout: float) -> Optional[Dict[str, Any]]:
+    """Find an entity by exact name first, then by alias.
+
+    This mirrors stashapi's find_performer/find_studio/find_tag: it searches
+    Stash's text index, then compares names and aliases.  Ambiguous matches
+    are left unresolved rather than linked to the wrong entity.  Spelling
+    variants matter because Stash's text search does not equate Old4K with
+    Old 4K.
+    """
+    alias_field = "alias_list" if entity == "Performer" else "aliases"
+    plural = entity.lower() + "s"
+    query = f"""
+      query($q: String!) {{
+        find{entity}s(filter: {{ q: $q, per_page: -1 }}) {{
+          {plural} {{ id name {alias_field} }}
+        }}
+      }}
+    """
+    filter_name = f"{entity.lower()}_filter"
+    alias_query = f"""
+      query($name: String!) {{
+        find{entity}s({filter_name}: {{
+          aliases: {{ modifier: EQUALS, value: $name }}
+        }}, filter: {{ per_page: -1 }}) {{
+          {plural} {{ id name {alias_field} }}
+        }}
+      }}
+    """
+    wanted = name_key(name)
+    wanted_text = text_key(name)
+    exact: Dict[str, Dict[str, Any]] = {}
+    alias_text: Dict[str, Dict[str, Any]] = {}
+    aliases: Dict[str, Dict[str, Any]] = {}
+    items_by_id: Dict[str, Dict[str, Any]] = {}
+    for spelling in name_variants(name):
+        for query_text, variables in (
+                (query, {"q": spelling}),
+                (alias_query, {"name": spelling})):
+            result = graphql(base_url, query_text, variables, timeout=timeout)
+            if result.get("errors"):
+                continue
+            items = ((result.get("data") or {}).get(f"find{entity}s") or {}).get(
+                plural) or []
+            for item in items:
+                if isinstance(item, dict) and item.get("id"):
+                    items_by_id[str(item["id"])] = item
+    for identifier, item in items_by_id.items():
+        if name_key(str(item.get("name") or "")) == wanted:
+            exact[identifier] = item
+            continue
+        for alias in item.get(alias_field) or []:
+            alias_value = str(alias or "")
+            if text_key(alias_value) == wanted_text:
+                alias_text[identifier] = item
+            if name_key(alias_value) == wanted:
+                aliases[identifier] = item
+    if len(exact) == 1:
+        return next(iter(exact.values()))
+    if len(exact) > 1:
+        return None
+    if len(alias_text) == 1:
+        return next(iter(alias_text.values()))
+    if len(alias_text) > 1:
+        return None
+    if len(aliases) == 1:
+        return next(iter(aliases.values()))
+    return None
+
+
+def create_entity(base_url: str, entity: str, name: str,
+                  url: Optional[str], timeout: float) -> Dict[str, Any]:
+    mutation_name = f"{entity.lower()}Create"
+    input_name = f"{entity}CreateInput"
+    input_value: Dict[str, Any] = {"name": name}
+    if url:
+        input_value["url"] = url
+    query = f"""
+      mutation($input: {input_name}!) {{
+        {mutation_name}(input: $input) {{ id name }}
+      }}
+    """
+    result = graphql(base_url, query, {"input": input_value}, timeout=timeout)
+    if result.get("errors"):
+        raise OrchestratorError(
+            f"could not create {entity.lower()} {name!r}: "
+            + json.dumps(result["errors"]))
+    data = (result.get("data") or {}).get(mutation_name)
+    if not isinstance(data, dict) or not data.get("id"):
+        # A plugin hook can merge/destroy the new entity during the mutation;
+        # the caller retries the lookup before deciding creation failed.
+        return {}
+    return data
+
+
+def resolve_entity(base_url: str, entity: str, name: str,
+                   url: Optional[str], timeout: float) -> Optional[str]:
+    name = " ".join(str(name or "").split())
+    if not name:
+        return None
+    found = find_one(base_url, entity, name, timeout)
+    if found:
+        return str(found["id"])
+    try:
+        created = create_entity(base_url, entity, name, url, timeout)
+    except OrchestratorError:
+        # A name can already exist only as an alias; the create mutation then
+        # refuses it.  Look once more before giving up.
+        found = find_one(base_url, entity, name, timeout)
+        if found and found.get("id"):
+            return str(found["id"])
+        raise
+    if isinstance(created, dict) and created.get("id"):
+        return str(created["id"])
+    # A hook may have merged the new entity into an existing one.
+    found = find_one(base_url, entity, name, timeout)
+    if found and found.get("id"):
+        return str(found["id"])
+    raise OrchestratorError(
+        f"could not create or find {entity.lower()} {name!r}")
+
+
+def normalize_tag(value: str, apply_config: Optional[Dict[str, Any]] = None,
+                  name_keys: Optional[Iterable[str]] = None) -> Optional[str]:
+    """Normalise and filter a tag using getdown's Stash tag rules."""
+    config = apply_config or {}
+    text = " ".join(str(value or "").replace("-", " ").split())
+    if not text:
+        return None
+    denied = {item.casefold() for item in GENERIC_TAGS}
+    denied.update(str(item).casefold() for item in config.get("denied_tags") or [])
+    if text.casefold() in denied:
+        return None
+    allowed_short = {
+        str(item).casefold() for item in config.get("allowed_short_tags") or []
+    }
+    if len(text) < 3:
+        return text.upper() if text.casefold() in allowed_short else None
+    max_words = int(config.get("max_tag_words", TAG_NOISE_WORDS) or TAG_NOISE_WORDS)
+    max_chars = int(config.get("max_tag_chars", TAG_MAX_CHARS) or TAG_MAX_CHARS)
+    if len(text) > max_chars or len(text.split()) > max_words:
+        return None
+    # East/South/Southeast Asian scripts are dropped rather than aliased.
+    if re.search(
+            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+            r"\u0e00-\u0e7f\u0e80-\u0eff\u1000-\u109f\u1780-\u17ff"
+            r"\u0900-\u097f\u0980-\u09ff\u0a00-\u0a7f\u0a80-\u0aff"
+            r"\u0b00-\u0b7f\u0b80-\u0bff\u0c00-\u0c7f\u0c80-\u0cff"
+            r"\u0d00-\u0d7f]", text):
+        return None
+    if text.islower() or text.isupper():
+        text = text.title()
+    if name_keys:
+        wanted = text.casefold()
+        allowed_name = {
+            str(item).casefold()
+            for item in config.get("allowed_name_derived_tags") or []
+        }
+        normalized = normalize_name(text)
+        for key in name_keys:
+            if not key:
+                continue
+            pattern = r"(?<![a-z0-9])" + re.escape(key) + r"(?![a-z0-9])"
+            if re.search(pattern, normalized) and wanted not in allowed_name:
+                return None
+    return text
+
+
+def apply_result(base_url: str, scene_id: str, source_title: str,
+                 source_url: Optional[str], candidate: Candidate,
+                 timeout: float) -> Dict[str, Any]:
+    scene, error, _ = scrape_scene(
+        base_url, candidate.scraper.id, source_title, source_url, timeout,
+        include_image=True)
+    if not scene:
+        raise OrchestratorError(
+            f"could not re-fetch winning result: {error or 'empty result'}")
+
+    update: Dict[str, Any] = {"id": scene_id}
+    for field in ("title", "code", "details", "date"):
+        if scene.get(field):
+            update[field] = scene[field]
+    if scene.get("urls"):
+        update["urls"] = scene["urls"]
+    if scene.get("image"):
+        update["cover_image"] = scene["image"]
+
+    studio = scene.get("studio") or {}
+    studio_name = str(studio.get("name") or "").strip()
+    if studio_name:
+        studio_id = resolve_entity(
+            base_url, "Studio", studio_name, studio.get("url"), timeout)
+        if studio_id:
+            update["studio_id"] = studio_id
+
+    performer_ids = []
+    performer_names = []
+    for performer in scene.get("performers") or []:
+        name = str((performer or {}).get("name") or "").strip()
+        if not name:
+            continue
+        performer_names.append(name)
+        identifier = resolve_entity(
+            base_url, "Performer", name, (performer or {}).get("url"), timeout)
+        if identifier:
+            performer_ids.append(identifier)
+    if performer_ids:
+        update["performer_ids"] = performer_ids
+
+    tag_ids = []
+    name_keys = {normalize_name(name) for name in performer_names}
+    if studio_name:
+        name_keys.add(normalize_name(studio_name))
+    for tag in scene.get("tags") or []:
+        name = normalize_tag(str((tag or {}).get("name") or ""))
+        if not name or normalize_name(name) in name_keys:
+            continue
+        identifier = resolve_entity(base_url, "Tag", name, None, timeout)
+        if identifier and identifier not in tag_ids:
+            tag_ids.append(identifier)
+    if tag_ids:
+        update["tag_ids"] = tag_ids
+
+    mutation = """
+      mutation($input: SceneUpdateInput!) {
+        sceneUpdate(input: $input) { id }
+      }
+    """
+    result = graphql(base_url, mutation, {"input": update}, timeout=timeout)
+    if result.get("errors"):
+        raise OrchestratorError(
+            "sceneUpdate failed: " + json.dumps(result["errors"]))
+    return {"scene": scene, "update": update, "result": result.get("data")}
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def title_from_path(path: str) -> str:
+    return clean_title(os.path.basename(path))
+
+
+def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
+             title: str, url: Optional[str], timeout: float,
+             concurrency: int) -> List[Scored]:
+    if not candidates:
+        return []
+    workers = max(1, min(concurrency, len(candidates)))
+    scored: List[Scored] = []
+
+    def run(candidate: Candidate) -> Scored:
+        target_url = candidate.url or url
+        scene, error, seconds = scrape_scene(
+            base_url, candidate.scraper.id, title, target_url, timeout)
+        if not scene:
+            return Scored(candidate, {}, 0.0, 0.0, [], seconds, error)
+        score, title_value, reasons = score_scene(title, target_url, scene)
+        return Scored(candidate, scene, score, title_value, reasons, seconds)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for item in pool.map(run, candidates):
+            scored.append(item)
+    scored.sort(key=lambda item: (item.score, item.seconds), reverse=True)
+    return scored
+
+
+def print_result(item: Scored, verbose: bool = False) -> None:
+    scene = item.scene
+    title = scene.get("title") or "-"
+    print(f"  {item.score:5.3f}  {item.candidate.scraper.id:24} "
+          f"{item.seconds:6.2f}s  {title[:90]}")
+    if verbose:
+        print(f"         reason: {item.candidate.reason}")
+        for reason in item.reasons:
+            print(f"         score:  {reason}")
+        if item.error:
+            print(f"         error:  {item.error[:160]}")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--file", help="Media filename to scrape")
+    source.add_argument("--title", help="Scene title to search")
+    source.add_argument("--url", help="Scene URL to scrape")
+    parser.add_argument("--scene-id", help="Stash scene id for --apply")
+    parser.add_argument("--apply", action="store_true",
+                        help="Apply the winning result to --scene-id")
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG))
+    parser.add_argument("--url-endpoint", default=DEFAULT_URL)
+    parser.add_argument("--timeout", type=float, default=None)
+    parser.add_argument("--concurrency", type=int, default=None)
+    parser.add_argument("--min-score", type=float, default=None)
+    parser.add_argument("--no-fallback", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    if not any((args.file, args.title, args.url)):
+        parser.error("one of --file, --title or --url is required")
+    if args.apply and not args.scene_id:
+        parser.error("--apply requires --scene-id")
+
+    try:
+        config = load_config(Path(args.config))
+        orchestrator = config.get("orchestrator") or {}
+        timeout = args.timeout or float(orchestrator.get("timeout_seconds", 45))
+        concurrency = args.concurrency or int(
+            orchestrator.get("concurrency", 6))
+        min_score = args.min_score if args.min_score is not None else float(
+            orchestrator.get("min_score", 0.58))
+
+        scrapers = list_scrapers(args.url_endpoint)
+        title = args.title or (title_from_path(args.file) if args.file else "")
+        filename = os.path.basename(args.file) if args.file else title
+        url = args.url
+        if not title and url:
+            title = clean_title(url.rstrip("/").rsplit("/", 1)[-1])
+
+        tiers = build_tiers(filename, url, scrapers, config)
+        if args.no_fallback:
+            tiers = [tier for tier in tiers if tier[0] != "fallback"]
+        if not tiers:
+            raise OrchestratorError("no candidate scrapers")
+
+        if not args.json:
+            print(f"Source title: {title}")
+            if url:
+                print(f"Source URL:   {url}")
+            print()
+
+        best: Optional[Scored] = None
+        all_scored: List[Scored] = []
+        for tier_name, candidates in tiers:
+            if not args.json:
+                print(f"Tier: {tier_name} ({len(candidates)} scraper(s))")
+            scored = run_tier(args.url_endpoint, tier_name, candidates, title,
+                              url, timeout, concurrency)
+            all_scored.extend(scored)
+            for item in scored[:5] if not args.json else []:
+                print_result(item, verbose=args.verbose)
+            if scored:
+                tier_best = scored[0]
+                if best is None or tier_best.score > best.score:
+                    best = tier_best
+                if tier_best.score >= min_score:
+                    break
+            if not args.json:
+                print()
+
+        if best is None:
+            raise OrchestratorError("no scraper returned a usable result")
+        if not args.json:
+            print(
+                f"Best: {best.candidate.scraper.id} "
+                f"score={best.score:.3f}  {best.scene.get('title')}")
+        if best.score < min_score:
+            print(
+                f"Best score {best.score:.3f} is below min_score {min_score:.3f}",
+                file=sys.stderr)
+            if not args.apply:
+                if args.json:
+                    print(json.dumps({
+                        "best": best.candidate.scraper.id,
+                        "score": best.score,
+                        "scene": best.scene,
+                        "applied": False,
+                    }, ensure_ascii=False, indent=2))
+                return 2
+
+        if args.apply:
+            applied = apply_result(
+                args.url_endpoint, args.scene_id, title, url, best.candidate,
+                timeout)
+            if args.json:
+                print(json.dumps({
+                    "best": best.candidate.scraper.id,
+                    "score": best.score,
+                    "scene": best.scene,
+                    "applied": True,
+                    "update": applied["update"],
+                }, ensure_ascii=False, indent=2))
+            else:
+                print(f"Applied to scene {args.scene_id}.")
+            return 0
+
+        if args.json:
+            print(json.dumps({
+                "best": best.candidate.scraper.id,
+                "score": best.score,
+                "scene": best.scene,
+                "candidates": [
+                    {
+                        "scraper": item.candidate.scraper.id,
+                        "tier": item.candidate.tier,
+                        "score": item.score,
+                        "seconds": round(item.seconds, 3),
+                        "error": item.error,
+                        "title": item.scene.get("title"),
+                        "urls": item.scene.get("urls"),
+                    }
+                    for item in all_scored
+                ],
+                "applied": False,
+            }, ensure_ascii=False, indent=2))
+        return 0
+    except OrchestratorError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

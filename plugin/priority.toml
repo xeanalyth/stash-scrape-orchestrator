@@ -1,0 +1,78 @@
+# Scrape orchestration priorities.
+#
+# The orchestrator runs source-matched scrapers first, then the primary lookup
+# sites, then the secondary collection scrapers, and finally (optionally) the
+# rest of the installed list. It only applies a result when the score reaches
+# min_score.
+
+[orchestrator]
+timeout_seconds = 45
+concurrency = 6
+min_score = 0.58
+max_fallback = 24
+
+[priority]
+# Primary lookup sites. These are tried whenever the source site is unknown or
+# when the source-matched scrapers do not produce a credible match.
+primary = [
+  "Pornhub",
+  "xnxx-script",
+  "xvideos",
+  "xhamster",
+]
+
+# Collection scrapers for sites that show up often in the media folders.
+secondary = [
+  "fuxxx-script",
+  "01tube-script",
+  "iceporn",
+  "vxxx",
+  "inporn",
+  "bdsmx",
+  "pornicom",
+  "vikiporn",
+  "someporn",
+  "fetishshrine",
+  "faphouse",
+  "fapnado",
+  "pornzog",
+  "xfeed",
+  "kink",
+  "manyvids",
+]
+
+# Optional explicit filename-site aliases. The key is a token/domain found in
+# the filename; the values are scraper ids or names.
+[site_aliases]
+"fuxxx.com" = ["fuxxx-script"]
+"fuxxx.co" = ["fuxxx-script"]
+"01tube.com" = ["01tube-script"]
+"01tube.co" = ["01tube-script"]
+"iceporn.tv" = ["iceporn"]
+"vxxx.com" = ["vxxx"]
+"inporn.com" = ["inporn"]
+"bdsmx.tube" = ["bdsmx"]
+"pornicom.com" = ["pornicom"]
+"vikiporn.com" = ["vikiporn"]
+"manyvids.com" = ["manyvids"]
+"kink.com" = ["kink"]
+
+[search_hints]
+# Ask a web search for the title and use result domains as extra scraper hints.
+# DuckDuckGo often answers with an anomaly challenge from this network; when
+# that happens the plugin asks the local FlareSolverr container instead.
+enabled = true
+max_results = 12
+timeout_seconds = 12
+flaresolverr_url = "http://flaresolverr:8191/v1"
+
+[apply]
+# Behaviour copied from getdown's Stash finalizer.
+banned_studios = ["GET FULL VIDEO"]
+studio_aliases = ["James Deen Official=James Deen"]
+denied_tags = ["hd", "hardcore", "sex", "porn", "xxx", "video", "adult", "streaming free in HD on iPornTV"]
+allowed_short_tags = ["dp"]
+allowed_name_derived_tags = ["Kink"]
+max_tag_words = 4
+max_tag_chars = 30
+tags_as_performers = true

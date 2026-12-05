@@ -1,0 +1,19 @@
+name: Scrape Orchestrator
+description: "Priority-aware scene scraping with a preview of every field before applying. Scrapers named in the filename or URL run first, then Pornhub/XNXX/XVideos/xHamster, then the collection sites, then the remaining list. No direct database writes: preview uses Stash's scrapeSingleScene and apply uses sceneUpdate, so normal Stash hooks run."
+version: 0.1.0
+url: ""
+errLog: info
+exec:
+  - python
+  - "{pluginDir}/ScrapeOrchestrator.py"
+interface: raw
+
+ui:
+  javascript:
+    - ScrapeOrchestrator.js
+
+tasks:
+  - name: Scan scenes
+    description: "Runs a prioritised scrape scan in the background and stores previews for later review. Args: scope = missing|all; folder = path substring; limit = number of scenes; resume = 1 to continue an interrupted scan."
+    defaultArgs:
+      mode: scan
