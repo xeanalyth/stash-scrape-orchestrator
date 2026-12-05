@@ -241,8 +241,11 @@
     return rows;
   }
 
-  function Thumb({ src, label, selected, onClick }) {
+  function Thumb({ src, label, selected, onClick, previewSrc }) {
     const [failed, setFailed] = React.useState(false);
+    const [hovered, setHovered] = React.useState(false);
+    const [videoFailed, setVideoFailed] = React.useState(false);
+    React.useEffect(() => { setVideoFailed(false); }, [previewSrc]);
     const style = {
       width: "100%", height: "auto", aspectRatio: "16 / 9", objectFit: "cover",
       borderRadius: "8px", display: "block",
@@ -250,18 +253,27 @@
       background: COLORS.panel, cursor: onClick ? "pointer" : "default",
       boxSizing: "border-box",
     };
+    const showVideo = Boolean(previewSrc && hovered && !videoFailed);
     return h("div", {
       style: { minWidth: 0, cursor: onClick ? "pointer" : "default" },
       onClick,
+      onMouseEnter: previewSrc ? () => setHovered(true) : undefined,
+      onMouseLeave: previewSrc ? () => setHovered(false) : undefined,
       title: onClick ? "Click to use this image" : "",
     },
       h("div", { style: { ...S.muted, fontSize: "12px", marginBottom: "4px" } }, label),
-      src && !failed
-        ? h("img", { src, alt: label, style, onError: () => setFailed(true) })
-        : h("div", {
-            style: { ...style, display: "flex", alignItems: "center",
-              justifyContent: "center", color: COLORS.muted, fontSize: "12px" },
-          }, src ? "Image unavailable" : "No image yet"));
+      showVideo
+        ? h("video", {
+            src: previewSrc, poster: src, autoPlay: true, muted: true,
+            loop: true, playsInline: true, style,
+            onError: () => setVideoFailed(true),
+          })
+        : src && !failed
+          ? h("img", { src, alt: label, style, onError: () => setFailed(true) })
+          : h("div", {
+              style: { ...style, display: "flex", alignItems: "center",
+                justifyContent: "center", color: COLORS.muted, fontSize: "12px" },
+            }, src ? "Image unavailable" : "No image yet"));
   }
 
   function UrlLine({ url, matched, isNew, muted, deleted }) {
@@ -1729,6 +1741,7 @@
                           h(Thumb, {
                             src: `/scene/${item.id}/screenshot`,
                             label: "Current scene",
+                            previewSrc: `/scene/${item.id}/preview`,
                           }),
                           h("div", { style: { marginTop: "4px", fontSize: "12px" } },
                             h("a", {
@@ -1773,6 +1786,7 @@
                               h(Thumb, {
                                 src: `/scene/${item.id}/screenshot`,
                                 label: "Current scene",
+                                previewSrc: `/scene/${item.id}/preview`,
                                 selected: coverChoice === "current",
                                 onClick: () => setCoverChoice("current"),
                               }),
