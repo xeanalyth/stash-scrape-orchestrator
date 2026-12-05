@@ -403,7 +403,13 @@ def preview_scene(base_url: str, current: Dict[str, Any],
     if search_title:
         # Explicit search string entered by the user for a deep search.
         title = search_title
+    filename_only = bool(args.get("filename_only"))
+    if filename_only:
+        if filename:
+            title = core.title_from_path(filename)
+        ignore_existing_urls = True
     ignore_existing_urls = bool(args.get("ignore_existing_urls"))
+    filename_only = bool(args.get("filename_only")) or filename_only
     all_urls = current.get("urls") or []
     if ignore_existing_urls:
         # Treat a reset/mismatched scene as if it had no URL at all, so the
@@ -501,6 +507,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "ignore_existing_urls": ignore_existing_urls,
         "prefer_filename": bool(args.get("prefer_filename")),
         "search_title": search_title,
+        "filename_only": filename_only,
     }
 
 
@@ -573,6 +580,8 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             deep_args["ignore_existing_urls"] = True
         if stored.get("prefer_filename"):
             deep_args["prefer_filename"] = True
+        if stored.get("filename_only"):
+            deep_args["filename_only"] = True
     fresh = preview_scene(base_url, current, config, deep_args)
 
     if search_title:
@@ -588,6 +597,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             "source_title": fresh.get("source_title"),
             "ignore_existing_urls": True,
             "prefer_filename": False,
+            "filename_only": False,
             "search_title": search_title,
         })
         item["preview"] = out
@@ -1002,6 +1012,15 @@ def normalize_preview_performer_names(preview: Dict[str, Any]) -> Dict[str, Any]
     return preview
 
 
+def review_preview_for_ui(preview: Dict[str, Any]) -> Dict[str, Any]:
+    preview = normalize_preview_performer_names(preview)
+    if preview.get("filename_only"):
+        # The review should show no current metadata: applying will replace it.
+        preview = dict(preview)
+        preview["scene"] = {}
+    return preview
+
+
 def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     scene_id = str(args.get("scene_id") or "")
     state = load_scan_state()
@@ -1023,7 +1042,7 @@ def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
         "status": item.get("status"),
         "title": item.get("title"),
         "file": item.get("file"),
-        "preview": normalize_preview_performer_names(item["preview"])
+        "preview": review_preview_for_ui(item["preview"])
         if item.get("preview") else None,
         "scan_error": item.get("error") or "",
     }
@@ -1245,6 +1264,15 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
 
     update: Dict[str, Any] = {"id": scene_id}
     changes: Dict[str, Any] = {}
+    if filename_only:
+        # Reset-style apply: start from an empty scene so the old (wrong)
+        # metadata is not merged back in. Selected fields override below.
+        update.update({
+            "title": "", "code": "", "details": "", "date": None,
+            "urls": [], "studio_id": None, "performer_ids": [],
+            "tag_ids": [], "cover_image": None,
+        })
+        changes["filename_only"] = True
 
     def apply_scalar(field: str, value: Any) -> None:
         if field not in fields:
@@ -1263,7 +1291,9 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
 
     if "urls" in fields and (scene.get("urls") or delete_urls):
         before = existing_ids()["urls"]
-        if ignore_existing_urls:
+        if filename_only:
+            before = []
+        elif ignore_existing_urls:
             # Keep local/Jellyfin links, drop old external links that did not
             # match this scene.
             before = [value for value in before if core.is_local_url(value)]
@@ -1398,7 +1428,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             # sceneUpdate replaces the whole tag list, so merge with the
             # scene's existing tags instead of dropping them.
             existing = existing_ids()
-            merged_tag_ids = merge_values(existing["tag_ids"], tag_ids)
+            merged_tag_ids = merge_values(
+                [] if filename_only else existing["tag_ids"], tag_ids)
             if delete_tag_ids:
                 merged_tag_ids = [
                     tag_id for tag_id in merged_tag_ids
@@ -1429,7 +1460,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     if performer_ids or delete_performer_ids:
         existing = existing_ids()
         merged_performer_ids = merge_values(
-            existing["performer_ids"], performer_ids)
+            [] if filename_only else existing["performer_ids"], performer_ids)
         if delete_performer_ids:
             merged_performer_ids = [
                 performer_id for performer_id in merged_performer_ids
@@ -1472,6 +1503,16 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         log(f"apply scene={scene_id} FAILED errors={json.dumps(result['errors'])}")
         raise core.OrchestratorError(
             "sceneUpdate failed: " + json.dumps(result["errors"]))
+    if filename_only and "cover" not in fields:
+        # No usable cover was selected; replace the old wrong cover with a
+        # frame from the actual video.
+        try:
+            core.graphql(
+                base_url,
+                "mutation($id:ID!, $at:Float) { sceneGenerateScreenshot(id:$id, at:$at) }",
+                {"id": scene_id, "at": 5.0}, timeout=timeout)
+        except Exception as exc:
+            log(f"could not regenerate screenshot for scene={scene_id}: {exc}")
     log(
         f"applied scene={scene_id} scraper={scraper_id} "
         f"fields={sorted(fields)} changes={json.dumps(changes, ensure_ascii=False)}"

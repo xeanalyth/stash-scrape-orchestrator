@@ -906,6 +906,7 @@
     const [limit, setLimit] = React.useState(50);
     const [deepScan, setDeepScan] = React.useState(false);
     const [ignoreExistingMetadata, setIgnoreExistingMetadata] = React.useState(false);
+    const [filenameOnly, setFilenameOnly] = React.useState(false);
     const [stopping, setStopping] = React.useState(false);
     const [index, setIndex] = React.useState(0);
     const [current, setCurrent] = React.useState(null);
@@ -1101,8 +1102,9 @@
             a: {
               mode: "scan", scope, folder, limit: String(limit),
               deep_scan: deepScan,
-              ignore_existing_urls: ignoreExistingMetadata,
-              prefer_filename: ignoreExistingMetadata,
+              ignore_existing_urls: ignoreExistingMetadata || filenameOnly,
+              prefer_filename: ignoreExistingMetadata || filenameOnly,
+              filename_only: filenameOnly,
             },
           },
         );
@@ -1217,6 +1219,7 @@
           exclude_studio: excludeStudio,
           ignore_existing_urls: Boolean(
             preview && preview.ignore_existing_urls),
+          filename_only: Boolean(preview && preview.filename_only),
           add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
           add_performers: Boolean(
             (rows.find((row) => row.key === "performers") || {}).checked),
@@ -1769,6 +1772,9 @@
                       ),
                       h("div", null,
                         candidate && h("div", null,
+                          preview.filename_only && h("div", {
+                            style: { ...S.muted, marginBottom: "8px" },
+                          }, "Filename-only scan — existing metadata is ignored and will be replaced on apply."),
                           h("div", { style: { fontWeight: 700, marginBottom: "8px" } }, "Proposed changes"),
                           h("div", { style: fieldRow },
                             h("span"), h("span", { style: { fontWeight: 600 } }, "Field"),
@@ -2076,6 +2082,15 @@
               onChange: (e) => setIgnoreExistingMetadata(e.target.checked),
             }),
             "Ignore existing metadata"),
+          h("label", {
+            style: { display: "flex", gap: "6px", alignItems: "center",
+              marginBottom: "6px" },
+          },
+            h("input", {
+              type: "checkbox", checked: filenameOnly,
+              onChange: (e) => setFilenameOnly(e.target.checked),
+            }),
+            "Use filename ONLY"),
           h("button", {
             type: "button",
             style: scanBusy
