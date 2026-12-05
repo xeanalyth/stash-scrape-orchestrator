@@ -5,7 +5,7 @@ orchestration and shows a field-by-field diff before writing anything.
 
 ## What it does
 
-On a scene page there is a **Scrape preview** button.
+On a scene page, **Scrape preview** is in the operation (hamburger) menu.
 
 1. **Filename/URL-matched scrapers run first.**
 2. Then the primary sites: **Pornhub, XNXX, XVideos, xHamster**.
