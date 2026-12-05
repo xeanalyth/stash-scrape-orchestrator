@@ -1165,6 +1165,9 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     delete_tag_ids = {
         str(value) for value in args.get("delete_tags") or [] if value
     }
+    delete_urls = {
+        str(value) for value in args.get("delete_urls") or [] if value
+    }
     add_tags = bool(args.get("add_tags", True))
     add_performers = bool(args.get("add_performers", True))
     organized_only = bool(args.get("organized")) and not fields
@@ -1258,19 +1261,23 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     apply_scalar("details", scene.get("details"))
     apply_scalar("date", scene.get("date"))
 
-    if "urls" in fields and scene.get("urls"):
+    if "urls" in fields and (scene.get("urls") or delete_urls):
         before = existing_ids()["urls"]
         if ignore_existing_urls:
             # Keep local/Jellyfin links, drop old external links that did not
             # match this scene.
             before = [value for value in before if core.is_local_url(value)]
-        after = merge_values(before, scene["urls"])
+        after = merge_values(before, scene.get("urls") or [])
+        if delete_urls:
+            after = [value for value in after if value not in delete_urls]
         update["urls"] = after
         added = [value for value in after if value not in before]
+        removed = [value for value in before if value not in after]
         changes["urls_added"] = added
+        changes["urls_removed"] = removed
         log(
             f"apply scene={scene_id} urls: keeping={len(before)} {before} "
-            f"adding={len(added)} {added}"
+            f"adding={len(added)} {added} removing={len(removed)} {removed}"
         )
     if "cover" in fields and scene.get("image"):
         update["cover_image"] = scene["image"]
