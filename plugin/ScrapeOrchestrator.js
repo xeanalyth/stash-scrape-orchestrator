@@ -1525,11 +1525,54 @@
           h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } }))),
 
       h("section", { style: card },
-        h("div", { style: { fontWeight: 700, marginBottom: "10px" } },
-          item
-            ? `Review Results: ${index + 1} of ${pending.length} - `
-              + (item.file || item.title || `scene ${item.id}`)
-            : "Review Results"),
+        h("div", {
+          style: {
+            display: "flex", alignItems: "center", justifyContent: "space-between",
+            gap: "10px", flexWrap: "wrap", marginBottom: "10px",
+          },
+        },
+          h("div", { style: { fontWeight: 700 } },
+            item
+              ? `Review Results: ${index + 1} of ${pending.length} - `
+                + (item.file || item.title || `scene ${item.id}`)
+              : "Review Results"),
+          item && h("div", { style: { display: "flex", gap: "6px" } },
+            h("button", {
+              type: "button",
+              style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+              disabled: index <= 0,
+              title: "First item",
+              "aria-label": "First item",
+              onClick: () => goToIndex(0),
+            }, "⇤"),
+            h("button", {
+              type: "button",
+              style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+              disabled: index <= 0,
+              title: "Previous item",
+              "aria-label": "Previous item",
+              onClick: () => goToIndex(index - 1),
+            }, "←"),
+            h("button", {
+              type: "button",
+              style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+              disabled: nextUnactionedIndex === null,
+              title: "Next unactioned item",
+              "aria-label": "Next unactioned item",
+              onClick: () => {
+                if (nextUnactionedIndex !== null) {
+                  goToIndex(nextUnactionedIndex);
+                }
+              },
+            }, "→"),
+            h("button", {
+              type: "button",
+              style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+              disabled: pending.length === 0 || index >= pending.length - 1,
+              title: "Last item",
+              "aria-label": "Last item",
+              onClick: () => goToIndex(pending.length - 1),
+            }, "⇥"))),
         pending.length === 0
           ? h("div", { style: S.muted },
               state && state.status === "running"
@@ -1537,43 +1580,6 @@
                 : "No pending results. Set a folder below and start a scan.")
           : h("div", null,
               item && h("div", { style: { marginTop: "16px", paddingTop: "14px", borderTop: `1px solid ${COLORS.line}` } },
-                h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "10px" } },
-                  h("button", {
-                    type: "button",
-                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
-                    disabled: index <= 0,
-                    title: "First item",
-                    "aria-label": "First item",
-                    onClick: () => goToIndex(0),
-                  }, "⇤"),
-                  h("button", {
-                    type: "button",
-                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
-                    disabled: index <= 0,
-                    title: "Previous item",
-                    "aria-label": "Previous item",
-                    onClick: () => goToIndex(index - 1),
-                  }, "←"),
-                  h("button", {
-                    type: "button",
-                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
-                    disabled: nextUnactionedIndex === null,
-                    title: "Next unactioned item",
-                    "aria-label": "Next unactioned item",
-                    onClick: () => {
-                      if (nextUnactionedIndex !== null) {
-                        goToIndex(nextUnactionedIndex);
-                      }
-                    },
-                  }, "→"),
-                  h("button", {
-                    type: "button",
-                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
-                    disabled: pending.length === 0 || index >= pending.length - 1,
-                    title: "Last item",
-                    "aria-label": "Last item",
-                    onClick: () => goToIndex(pending.length - 1),
-                  }, "⇥")),
                 current && preview
                   ? h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px,390px) minmax(0,1fr)", gap: "18px" } },
                       h("div", null,
