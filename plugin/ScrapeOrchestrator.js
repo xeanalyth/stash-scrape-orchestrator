@@ -1846,8 +1846,14 @@
               onChange: (e) => setSkipExistingUrls(e.target.checked),
             }),
             "Skip existing URLs"),
-          h("button", { type: "button", style: S.primary, onClick: start },
-            "Start scan")),
+          h("button", {
+            type: "button",
+            style: state && state.status === "running"
+              ? { ...S.button, opacity: 0.7, cursor: "default" }
+              : S.primary,
+            disabled: Boolean(state && state.status === "running"),
+            onClick: start,
+          }, state && state.status === "running" ? "SCANNING" : "Start scan")),
         error && h("div", { style: { ...S.error, marginTop: "10px" } }, error)),
     );
   }
