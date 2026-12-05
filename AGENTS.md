@@ -95,6 +95,7 @@ All calls use `runPluginOperation` and an args map with `mode`:
 | `review_get` | Stored preview for one scene. |
 | `review_mark` | Set an item status (`applied`, `skipped`, `pending`). |
 | `candidate_image` | Download one candidate image as a data URL. |
+| `deepen` | Re-scrape a stored scene past the first-pass early stop. |
 | `apply` | Scrape and write selected fields via `sceneUpdate`. |
 
 Important: `runPluginOperation` returns the plugin answer object directly
@@ -226,6 +227,10 @@ Full-page route: `/scrapeorchestrator`.
   green, new URLs with a **NEW** badge.
 - Rows auto-untick when there is nothing to change. If nothing at all needs
   changing, the page says so and the button becomes **Next**.
+- **Dig deeper** re-runs a scene after the first pass. Previews record
+  `tried_scrapers`; deepen skips those and runs every remaining tier without
+  the early `min_score` stop, merging new candidates into the stored preview.
+  It is queued in the same background queue as applies (`DIG` badge).
 - Applies are queued and processed one at a time in the background. Queueing
   an item advances to the next immediately; the status window below the
   preview lists every job (`Queued`, `Applying…`, `Applied`, `Failed`).

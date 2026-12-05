@@ -400,11 +400,24 @@ def preview_scene(base_url: str, current: Dict[str, Any],
 
     scrapers = core.list_scrapers(base_url)
     tiers = core.build_tiers(filename, url, scrapers, config, urls=urls)
+    skip_scrapers = {
+        str(value) for value in args.get("skip_scrapers") or [] if value
+    }
+    deepen = bool(args.get("deepen"))
     best: Optional[core.Scored] = None
     all_scored: List[core.Scored] = []
+    attempted = set()
+    stopped_tier = None
     for tier_name, candidates in tiers:
+        candidates = [
+            candidate for candidate in candidates
+            if candidate.scraper.id not in skip_scrapers
+        ]
+        if not candidates:
+            continue
+        attempted.update(candidate.scraper.id for candidate in candidates)
         log(f"preview scene={scene_id} tier={tier_name} "
-            f"scrapers={len(candidates)}")
+            f"scrapers={len(candidates)} deepen={deepen}")
         scored = core.run_tier(
             base_url, tier_name, candidates, title, url, timeout, concurrency)
         all_scored.extend(scored)
@@ -412,7 +425,8 @@ def preview_scene(base_url: str, current: Dict[str, Any],
             tier_best = scored[0]
             if best is None or tier_best.score > best.score:
                 best = tier_best
-            if tier_best.score >= min_score:
+            if not deepen and tier_best.score >= min_score:
+                stopped_tier = tier_name
                 break
 
     apply_config = config.get("apply") or {}
@@ -433,6 +447,9 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "min_score": min_score,
         "best_scraper": best.candidate.scraper.id if best else None,
         "candidates": candidates,
+        "tried_scrapers": sorted(attempted | skip_scrapers),
+        "stopped_tier": stopped_tier,
+        "deepened": deepen,
     }
 
 
@@ -446,6 +463,101 @@ def preview(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         "timeout_seconds", 45))
     current = get_scene(base_url, scene_id, timeout)
     return preview_scene(base_url, current, config, args)
+
+
+def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Re-run a stored scene, skipping scrapers already tried.
+
+    The normal scan stops at the first tier that scores above ``min_score``.
+    Digging deeper skips every scraper already attempted and runs all the
+    remaining tiers, merging the new candidates into the stored preview.
+    """
+    base_url = stash_graphql_url(connection)
+    scene_id = str(args.get("scene_id") or "")
+    if not scene_id:
+        raise core.OrchestratorError("scene_id is required")
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    if not item or not item.get("preview"):
+        raise core.OrchestratorError(
+            f"no stored preview for scene {scene_id}; run a scan first")
+    stored = item["preview"]
+    tried = {str(value) for value in stored.get("tried_scrapers") or []}
+    if not tried:
+        # Older scans did not record attempted scrapers; use the candidates
+        # we know returned a result.
+        tried = {
+            str(candidate.get("scraper"))
+            for candidate in stored.get("candidates") or []
+            if candidate.get("scraper")
+        }
+    installed = {scraper.id for scraper in core.list_scrapers(base_url)}
+    remaining = installed - tried
+    if not remaining:
+        return {
+            "scene_id": scene_id,
+            "added": [],
+            "candidates": len(stored.get("candidates") or []),
+            "tried": sorted(tried),
+            "exhausted": True,
+            "preview": stored,
+        }
+
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    current = get_scene(base_url, scene_id, timeout)
+    deep_args = dict(args)
+    deep_args["deepen"] = True
+    deep_args["skip_scrapers"] = sorted(tried)
+    fresh = preview_scene(base_url, current, config, deep_args)
+
+    existing = {
+        str(candidate.get("scraper")): candidate
+        for candidate in stored.get("candidates") or []
+        if candidate.get("scraper")
+    }
+    added = []
+    for candidate in fresh.get("candidates") or []:
+        scraper_id = str(candidate.get("scraper") or "")
+        if not scraper_id:
+            continue
+        if scraper_id not in existing:
+            existing[scraper_id] = candidate
+            added.append(scraper_id)
+        elif (candidate.get("score") or 0) > (existing[scraper_id].get("score") or 0):
+            existing[scraper_id] = candidate
+
+    merged = sorted(
+        existing.values(), key=lambda value: float(value.get("score") or 0),
+        reverse=True)
+    out = dict(stored)
+    out.update({
+        "candidates": merged,
+        "best_scraper": (merged[0].get("scraper") if merged
+                         else stored.get("best_scraper")),
+        "tried_scrapers": sorted(
+            tried | {str(value) for value in fresh.get("tried_scrapers") or []}),
+        "deepened": int(stored.get("deepened") or 0) + 1,
+        "source_url": fresh.get("source_url") or stored.get("source_url"),
+        "source_title": fresh.get("source_title") or stored.get("source_title"),
+    })
+    item["preview"] = out
+    if item.get("status") in ("no_match", "error") and merged:
+        item["status"] = "pending"
+    save_scan_state(state)
+    log(
+        f"deepen scene={scene_id} added={added} "
+        f"tried={len(out['tried_scrapers'])} candidates={len(merged)}"
+    )
+    return {
+        "scene_id": scene_id,
+        "added": added,
+        "candidates": len(merged),
+        "tried": out["tried_scrapers"],
+        "exhausted": not (installed - set(out["tried_scrapers"])),
+        "preview": out,
+    }
 
 
 def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1179,6 +1291,8 @@ def main() -> int:
     try:
         if mode == "preview":
             answer(output=preview(connection, args))
+        elif mode == "deepen":
+            answer(output=deepen(connection, args))
         elif mode == "bulk_list":
             answer(output=bulk_list(connection, args))
         elif mode == "scan":

@@ -912,8 +912,15 @@
     const item = pending[index] || null;
     const itemApplied = Boolean(item && item.status === "applied");
     const currentJob = item && applyJobs.find((job) =>
-      String(job.sceneId) === String(item.id)
+      job.type === "apply"
+      && String(job.sceneId) === String(item.id)
       && (job.status === "queued" || job.status === "applying"));
+    const currentDeepenJob = item && applyJobs.find((job) =>
+      job.type === "deepen"
+      && String(job.sceneId) === String(item.id)
+      && (job.status === "queued" || job.status === "applying"));
+    const currentSceneIdRef = React.useRef(null);
+    currentSceneIdRef.current = item ? String(item.id) : null;
 
     React.useEffect(() => {
       if (index > Math.max(0, pending.length - 1)) {
@@ -1030,7 +1037,8 @@
     const apply = () => {
       if (!candidate || !preview || !item || itemApplied) return;
       const existingJob = applyJobs.find((job) =>
-        String(job.sceneId) === String(item.id)
+        job.type === "apply"
+        && String(job.sceneId) === String(item.id)
         && (job.status === "queued" || job.status === "applying"));
       if (existingJob) return;
       const fields = rows
@@ -1056,6 +1064,7 @@
       const label = target.file || target.title || `scene ${target.id}`;
       const job = {
         key: `job-${Date.now()}-${jobSeq.current++}`,
+        type: "apply",
         sceneId: String(target.id),
         label,
         scraper: targetCandidate.scraper,
@@ -1091,6 +1100,28 @@
       if (nextPos < pending.length) setIndex(nextPos);
     };
 
+    const digDeeper = () => {
+      if (!item || !current) return;
+      const existing = applyJobs.find((job) =>
+        job.type === "deepen"
+        && String(job.sceneId) === String(item.id)
+        && (job.status === "queued" || job.status === "applying"));
+      if (existing) return;
+      const label = item.file || item.title || `scene ${item.id}`;
+      const job = {
+        key: `deepen-${Date.now()}-${jobSeq.current++}`,
+        type: "deepen",
+        sceneId: String(item.id),
+        label: `Dig deeper: ${label}`,
+        status: "queued",
+        error: "",
+        queuedAt: Date.now(),
+        payload: {},
+      };
+      setApplyJobs((jobs) => [...jobs, job]);
+      setError("");
+    };
+
     // One apply at a time, in the background.  The reviewer can keep
     // queueing items while this runs.
     React.useEffect(() => {
@@ -1103,20 +1134,42 @@
       (async () => {
         update({ status: "applying" });
         try {
-          const result = await runOperation({
-            mode: "apply",
-            scene_id: nextJob.sceneId,
-            ...nextJob.payload,
-          });
-          await runOperation({
-            mode: "review_mark", scene_id: nextJob.sceneId, status: "applied",
-          });
-          await refresh();
-          update({
-            status: "done",
-            changes: (result && result.changes) || {},
-            finishedAt: Date.now(),
-          });
+          if (nextJob.type === "deepen") {
+            const result = await runOperation({
+              mode: "deepen",
+              scene_id: nextJob.sceneId,
+            });
+            await refresh();
+            if (currentSceneIdRef.current === String(nextJob.sceneId)) {
+              const data = await runOperation({
+                mode: "review_get", scene_id: nextJob.sceneId,
+              });
+              setCurrent(data);
+            }
+            update({
+              status: "done",
+              changes: {
+                added: (result && result.added) || [],
+                candidates: (result && result.candidates) || 0,
+              },
+              finishedAt: Date.now(),
+            });
+          } else {
+            const result = await runOperation({
+              mode: "apply",
+              scene_id: nextJob.sceneId,
+              ...nextJob.payload,
+            });
+            await runOperation({
+              mode: "review_mark", scene_id: nextJob.sceneId, status: "applied",
+            });
+            await refresh();
+            update({
+              status: "done",
+              changes: (result && result.changes) || {},
+              finishedAt: Date.now(),
+            });
+          }
         } catch (exc) {
           update({
             status: "error",
@@ -1438,6 +1491,14 @@
                     onClick: () => setIndex(index + 1) }, "Next"),
                   h("button", { type: "button", style: pageButton,
                     onClick: () => mark("skipped") }, "Skip"),
+                  h("button", {
+                    type: "button", style: pageButton,
+                    disabled: Boolean(currentDeepenJob) || !current,
+                    onClick: digDeeper,
+                  }, currentDeepenJob
+                    ? (currentDeepenJob.status === "applying"
+                        ? "Digging…" : "Dig queued")
+                    : "Dig deeper"),
                   h("span", { style: S.muted }, `${index + 1} / ${pending.length}`),
                   h("span", { style: S.muted }, item.file || item.title || `scene ${item.id}`)),
                 current && preview
@@ -1583,13 +1644,17 @@
                               h("button", { type: "button", style: pageButton,
                                 onClick: () => mark("skipped") }, "Skip this"),
                               h("button", { type: "button", style:
-                                currentJob || itemApplied || nothingToChange
-                                  ? S.button : S.primary,
-                                disabled: Boolean(currentJob) || itemApplied,
+                                currentJob || currentDeepenJob || itemApplied
+                                  || nothingToChange ? S.button : S.primary,
+                                disabled: Boolean(currentJob)
+                                  || Boolean(currentDeepenJob) || itemApplied,
                                 onClick: apply },
                                 currentJob
                                   ? (currentJob.status === "applying"
                                       ? "Applying" : "Queued")
+                                  : currentDeepenJob
+                                    ? (currentDeepenJob.status === "applying"
+                                        ? "Digging…" : "Dig queued")
                                   : itemApplied ? "Already Applied"
                                   : nothingToChange ? "Next"
                                   : "Apply selected & next"))))))
@@ -1599,7 +1664,7 @@
           style: { display: "flex", alignItems: "center",
             justifyContent: "space-between", gap: "8px", marginBottom: "6px" },
         },
-          h("div", { style: { fontWeight: 700 } }, "Apply queue"),
+          h("div", { style: { fontWeight: 700 } }, "Background queue"),
           h("button", {
             type: "button",
             style: { ...pageButton, padding: "3px 8px" },
@@ -1618,6 +1683,15 @@
           },
         },
           h("span", {
+            style: {
+              fontSize: "10px", fontWeight: 700, letterSpacing: ".04em",
+              padding: "1px 6px", borderRadius: "999px",
+              border: `1px solid ${job.type === "deepen"
+                ? COLORS.warn : COLORS.accent}`,
+              color: job.type === "deepen" ? COLORS.warn : COLORS.accent,
+            },
+          }, job.type === "deepen" ? "DIG" : "APPLY"),
+          h("span", {
             title: job.label,
             style: {
               flex: "1 1 260px", minWidth: 0, overflow: "hidden",
@@ -1631,8 +1705,13 @@
                 : job.status === "done" ? COLORS.ok : COLORS.accent,
             },
           }, job.status === "queued" ? "Queued"
-            : job.status === "applying" ? "Applying…"
-            : job.status === "done" ? "Applied" : "Failed"),
+            : job.status === "applying"
+              ? (job.type === "deepen" ? "Digging…" : "Applying…")
+            : job.status === "done"
+              ? (job.type === "deepen"
+                  ? `Done (+${((job.changes && job.changes.added) || []).length})`
+                  : "Applied")
+            : "Failed"),
           job.status === "error" && h("a", {
             href: "#",
             onClick: (e) => { e.preventDefault(); jumpToJob(job); },
