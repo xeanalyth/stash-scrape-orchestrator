@@ -688,7 +688,7 @@
       }
       if (!fields.length && !markOrganized) {
         // Nothing to apply: treat the button as "Next".
-        await mark("skipped");
+        await mark("ignored");
         return;
       }
       setApplying(true);
@@ -793,7 +793,7 @@
                   disabled: index >= pending.length - 1,
                   onClick: () => setIndex(index + 1) }, "Next"),
                 h("button", { type: "button", style: S.button,
-                  onClick: () => mark("skipped") }, "Skip"),
+                  onClick: () => mark("ignored") }, "Ignore"),
                 h("span", { style: S.muted },
                   `${index + 1} / ${pending.length}`)),
               h("div", { style: { ...S.muted, marginBottom: "8px" } },
@@ -830,7 +830,7 @@
                         "Mark scene organized after apply"),
                       h("div", { style: { display: "flex", gap: "8px" } },
                         h("button", { type: "button", style: S.button,
-                          onClick: () => mark("skipped") }, "Skip this"),
+                          onClick: () => mark("ignored") }, "Ignore"),
                         h("button", {
                           type: "button", style: applying
                             ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" }
@@ -922,6 +922,14 @@
       && (job.status === "queued" || job.status === "applying"));
     const currentSceneIdRef = React.useRef(null);
     currentSceneIdRef.current = item ? String(item.id) : null;
+    const viewedIdRef = React.useRef(null);
+    const goToIndex = (nextIndex) => {
+      if (!pending.length) return;
+      const bounded = Math.max(0, Math.min(nextIndex, pending.length - 1));
+      const entry = pending[bounded];
+      viewedIdRef.current = entry ? String(entry.id) : null;
+      setIndex(bounded);
+    };
     const isActionedItem = (entry) => Boolean(entry)
       && (entry.status === "applied" || applyJobs.some((job) =>
         String(job.sceneId) === String(entry.id)
@@ -934,11 +942,27 @@
       }
     }
 
+    const pendingKey = pending.map((entry) => entry.id).join(",");
     React.useEffect(() => {
-      if (index > Math.max(0, pending.length - 1)) {
-        setIndex(Math.max(0, pending.length - 1));
+      if (!pending.length) {
+        setIndex(0);
+        viewedIdRef.current = null;
+        return;
       }
-    }, [pending.length]);
+      const viewedId = viewedIdRef.current;
+      if (viewedId) {
+        const pos = pending.findIndex(
+          (entry) => String(entry.id) === viewedId);
+        if (pos >= 0) {
+          if (pos !== index) setIndex(pos);
+          return;
+        }
+      }
+      const nextIndex = Math.min(index, pending.length - 1);
+      setIndex(nextIndex);
+      const entry = pending[nextIndex];
+      viewedIdRef.current = entry ? String(entry.id) : null;
+    }, [pendingKey]);
 
     React.useEffect(() => {
       setCurrent(null);
@@ -1042,11 +1066,16 @@
       const pos = pending.findIndex(
         (entry) => String(entry.id) === String(job.sceneId));
       if (pos >= 0) {
-        setIndex(pos);
+        goToIndex(pos);
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else {
         setError(`Scene ${job.sceneId} is no longer in the review list.`);
       }
+    };
+
+    const ignoreItem = () => {
+      if (!item) return;
+      mark("ignored");
     };
 
     const apply = () => {
@@ -1070,7 +1099,7 @@
       }
       if (!fields.length && !markOrganized) {
         // Nothing to apply: treat the button as "Next".
-        if (nextUnactionedIndex !== null) setIndex(nextUnactionedIndex);
+        if (nextUnactionedIndex !== null) goToIndex(nextUnactionedIndex);
         return;
       }
       const target = item;
@@ -1112,7 +1141,7 @@
              && pending[nextPos].status === "applied") {
         nextPos += 1;
       }
-      if (nextPos < pending.length) setIndex(nextPos);
+      if (nextPos < pending.length) goToIndex(nextPos);
     };
 
     const digDeeper = () => {
@@ -1491,7 +1520,11 @@
           h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } }))),
 
       h("section", { style: card },
-        h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Review results"),
+        h("div", { style: { fontWeight: 700, marginBottom: "10px" } },
+          item
+            ? `Review Results: ${index + 1} of ${pending.length} - `
+              + (item.file || item.title || `scene ${item.id}`)
+            : "Review Results"),
         pending.length === 0
           ? h("div", { style: S.muted },
               state && state.status === "running"
@@ -1506,7 +1539,7 @@
                     disabled: index <= 0,
                     title: "Previous item",
                     "aria-label": "Previous item",
-                    onClick: () => setIndex(Math.max(0, index - 1)),
+                    onClick: () => goToIndex(index - 1),
                   }, "←"),
                   h("button", {
                     type: "button",
@@ -1516,12 +1549,10 @@
                     "aria-label": "Next unactioned item",
                     onClick: () => {
                       if (nextUnactionedIndex !== null) {
-                        setIndex(nextUnactionedIndex);
+                        goToIndex(nextUnactionedIndex);
                       }
                     },
-                  }, "→"),
-                  h("span", { style: S.muted }, `${index + 1} / ${pending.length}`),
-                  h("span", { style: S.muted }, item.file || item.title || `scene ${item.id}`)),
+                  }, "→")),
                 current && preview
                   ? h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px,390px) minmax(0,1fr)", gap: "18px" } },
                       h("div", null,
@@ -1567,6 +1598,9 @@
                             current.preview
                               ? "No scraper result stored for this scene."
                               : "No stored preview for this scene — run the scan again to retry."),
+                          h("div", { style: { marginTop: "10px" } },
+                            h("button", { type: "button", style: pageButton,
+                              onClick: ignoreItem }, "Ignore")),
                         ),
                       ),
                       h("div", null,
@@ -1660,6 +1694,8 @@
                               }),
                               "Mark scene organized after apply"),
                             h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+                              h("button", { type: "button", style: pageButton,
+                                onClick: ignoreItem }, "Ignore"),
                               h("button", {
                                 type: "button", style: pageButton,
                                 disabled: Boolean(currentDeepenJob) || !current,
@@ -1737,10 +1773,14 @@
                   ? `Done (+${((job.changes && job.changes.added) || []).length})`
                   : "Applied")
             : "Failed"),
-          job.status === "error" && h("a", {
+          (job.status === "error"
+            || (job.type === "deepen" && job.status === "done")) && h("a", {
             href: "#",
             onClick: (e) => { e.preventDefault(); jumpToJob(job); },
-            style: { color: COLORS.error, textDecoration: "underline" },
+            style: {
+              color: job.status === "error" ? COLORS.error : COLORS.accent,
+              textDecoration: "underline",
+            },
           }, "Go to item"),
           job.status === "error" && h("div", {
             style: { flexBasis: "100%", color: COLORS.error },

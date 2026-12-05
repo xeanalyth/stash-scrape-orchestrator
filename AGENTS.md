@@ -93,7 +93,7 @@ All calls use `runPluginOperation` and an args map with `mode`:
 | `scan_status` | Progress, counts and the pending review list. |
 | `scan_stop` | Terminate a running scan task. |
 | `review_get` | Stored preview for one scene. |
-| `review_mark` | Set an item status (`applied`, `skipped`, `pending`). |
+| `review_mark` | Set an item status (`applied`, `ignored`, `pending`). |
 | `candidate_image` | Download one candidate image as a data URL. |
 | `deepen` | Re-scrape a stored scene past the first-pass early stop. |
 | `apply` | Scrape and write selected fields via `sceneUpdate`. |
@@ -135,7 +135,7 @@ State lives beside the installed plugin:
 
 - `scan-state.json` — items, order, progress, stored previews.
 - `applied.json` — scene IDs applied; excluded from future scans.
-- `skipped.json` — scene IDs skipped; excluded from the current review list.
+- `skipped.json` — scene IDs ignored; excluded from the current review list.
 
 The separate `applied.json` / `skipped.json` files exist because a scan task
 holds its own in-memory state and rewrites `scan-state.json` on every item.
@@ -148,9 +148,10 @@ previously applied scenes eligible again.
 
 ### Statuses
 
-`pending`, `error`, `no_match` are reviewable. `applied` and `skipped` are
+`pending`, `error`, `no_match` are reviewable. `applied` and `ignored` are
 hidden. When there is nothing to change, the UI's primary button is **Next**
-and marks the item skipped (so it advances).
+and advances to the next unactioned item. **Ignore** hides the current item
+and advances.
 
 ## Selection / ranking logic
 
@@ -209,7 +210,9 @@ Full-page route: `/scrapeorchestrator`.
 
 - Scan panel (scope, folder substring, limit) starts a background task;
   random sampling of the matching folder; **Stop scan** while running.
-- One item at a time, Previous/Next, Skip.
+- One item at a time with arrow navigation; the right arrow goes to the
+  next unactioned item. **Ignore** removes the current item from the list.
+  Applied items leave the list.
 - Current/Proposed table with rows: Cover, Title, Code, Date, Details, URLs,
   Studio, Performers, Tags.
 - Thumbnails live in the Cover row. Current scene thumbnail has **Open in

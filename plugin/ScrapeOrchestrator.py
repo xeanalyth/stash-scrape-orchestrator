@@ -147,7 +147,7 @@ def mark_scene_status(scene_id: str, status: str) -> None:
         state["applied"] = sorted(applied)
         save_applied_ids(load_applied_ids() | {scene_id})
         save_skipped_ids(load_skipped_ids() - {scene_id})
-    elif status == "skipped":
+    elif status in ("skipped", "ignored"):
         save_skipped_ids(load_skipped_ids() | {scene_id})
     elif status == "pending":
         save_skipped_ids(load_skipped_ids() - {scene_id})
@@ -807,19 +807,16 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     pending = []
     for scene_id in state.get("order") or []:
         item = (state.get("items") or {}).get(scene_id)
-        if not item or str(scene_id) in skipped:
+        if (not item or str(scene_id) in skipped
+                or str(scene_id) in applied):
             continue
-        if str(scene_id) in applied:
-            status = "applied"
-        elif item.get("status") in ("pending", "error", "no_match"):
-            status = item.get("status")
-        else:
+        if item.get("status") not in ("pending", "error", "no_match"):
             continue
         pending.append({
             "id": scene_id,
             "title": item.get("title") or "",
             "file": item.get("file") or "",
-            "status": status,
+            "status": item.get("status"),
             "best_scraper": item.get("best_scraper"),
             "score": item.get("score"),
             "error": item.get("error") or "",
