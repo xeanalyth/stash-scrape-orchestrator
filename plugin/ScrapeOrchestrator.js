@@ -874,6 +874,7 @@
     const [scope, setScope] = React.useState("unorganized");
     const [folder, setFolder] = React.useState("/data/media/Adult/2026");
     const [limit, setLimit] = React.useState(50);
+    const [skipExistingUrls, setSkipExistingUrls] = React.useState(false);
     const [index, setIndex] = React.useState(0);
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(0);
@@ -1015,7 +1016,10 @@
           {
             p: PLUGIN_ID,
             t: "Scan scenes",
-            a: { mode: "scan", scope, folder, limit: String(limit) },
+            a: {
+              mode: "scan", scope, folder, limit: String(limit),
+              skip_existing_urls: skipExistingUrls,
+            },
           },
         );
         await refresh();
@@ -1066,7 +1070,7 @@
       }
       if (!fields.length && !markOrganized) {
         // Nothing to apply: treat the button as "Next".
-        mark("skipped");
+        if (nextUnactionedIndex !== null) setIndex(nextUnactionedIndex);
         return;
       }
       const target = item;
@@ -1516,8 +1520,6 @@
                       }
                     },
                   }, "→"),
-                  h("button", { type: "button", style: pageButton,
-                    onClick: () => mark("skipped") }, "Skip"),
                   h("span", { style: S.muted }, `${index + 1} / ${pending.length}`),
                   h("span", { style: S.muted }, item.file || item.title || `scene ${item.id}`)),
                 current && preview
@@ -1565,9 +1567,7 @@
                             current.preview
                               ? "No scraper result stored for this scene."
                               : "No stored preview for this scene — run the scan again to retry."),
-                          h("div", { style: { marginTop: "10px" } },
-                            h("button", { type: "button", style: pageButton,
-                              onClick: () => mark("skipped") }, "Skip this"))),
+                        ),
                       ),
                       h("div", null,
                         candidate && h("div", null,
@@ -1668,8 +1668,6 @@
                                 ? (currentDeepenJob.status === "applying"
                                     ? "Digging…" : "Dig queued")
                                 : "Dig deeper"),
-                              h("button", { type: "button", style: pageButton,
-                                onClick: () => mark("skipped") }, "Skip this"),
                               h("button", { type: "button", style:
                                 currentJob || currentDeepenJob || itemApplied
                                   || nothingToChange ? S.button : S.primary,
@@ -1769,6 +1767,15 @@
               onChange: (e) => setLimit(Number(e.target.value) || 1),
               style: { display: "block", marginTop: "4px", padding: "6px", width: "100px" },
             })),
+          h("label", {
+            style: { display: "flex", gap: "6px", alignItems: "center",
+              marginBottom: "6px" },
+          },
+            h("input", {
+              type: "checkbox", checked: skipExistingUrls,
+              onChange: (e) => setSkipExistingUrls(e.target.checked),
+            }),
+            "Skip existing URLs"),
           h("button", { type: "button", style: S.primary, onClick: start },
             "Start scan")),
         error && h("div", { style: { ...S.error, marginTop: "10px" } }, error)),

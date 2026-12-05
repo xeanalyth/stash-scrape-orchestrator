@@ -568,6 +568,7 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
         "timeout_seconds", 45))
     scope = str(args.get("scope") or "missing").strip().lower()
     effective_scope = "all" if scope in ("unorganized", "organized") else scope
+    skip_existing_urls = bool(args.get("skip_existing_urls"))
     folder = str(args.get("folder") or "").strip()
     limit = max(1, min(int(args.get("limit") or 50), 200))
     scene_ids = [str(item) for item in (args.get("scene_ids") or []) if item]
@@ -639,6 +640,8 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
             if (scene.get("title") and scene.get("date")
                     and scene.get("studio") and scene.get("performers")):
                 continue
+        if skip_existing_urls and scene.get("urls"):
+            continue
         path = ""
         files = scene.get("files") or []
         if files and isinstance(files[0], dict):
@@ -664,6 +667,7 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
         "count": len(items),
         "scope": scope,
         "folder": folder,
+        "skip_existing_urls": skip_existing_urls,
     }
 
 
