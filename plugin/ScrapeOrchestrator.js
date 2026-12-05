@@ -935,7 +935,8 @@
       return () => { cancelled = true; };
     }, [item && item.id]);
 
-    const preview = current && current.preview;
+    const preview = current && (current.preview
+      || { scene: {}, candidates: [], source_url: null });
     const candidate = preview && (preview.candidates || [])[selected];
     const externalUrl = candidate
       ? (candidate.source_url || (candidate.urls || [])[0] || preview.source_url)
@@ -1442,7 +1443,35 @@
                             candidate: cand,
                             active: i === selected,
                             onClick: () => choose(i),
-                          }))),
+                          })),
+                        !candidate && h("div", {
+                          style: {
+                            padding: "10px", marginBottom: "12px",
+                            borderRadius: "8px", border: `1px solid ${COLORS.line}`,
+                            background: COLORS.panel,
+                          },
+                        },
+                          h("div", { style: { ...S.muted, marginBottom: "8px" } },
+                            "No scraper result"),
+                          h(Thumb, {
+                            src: `/scene/${item.id}/screenshot`,
+                            label: "Current scene",
+                          }),
+                          h("div", { style: { marginTop: "4px", fontSize: "12px" } },
+                            h("a", {
+                              href: `/scenes/${item.id}`,
+                              target: "_blank",
+                              rel: "noopener",
+                              style: { color: COLORS.accent },
+                            }, "Open in Stash")),
+                          h("div", { style: { ...S.muted, marginTop: "8px" } },
+                            current.preview
+                              ? "No scraper result stored for this scene."
+                              : "No stored preview for this scene — run the scan again to retry."),
+                          h("div", { style: { marginTop: "10px" } },
+                            h("button", { type: "button", style: pageButton,
+                              onClick: () => mark("skipped") }, "Skip this"))),
+                      ),
                       h("div", null,
                         candidate && h("div", null,
                           h("div", { style: { fontWeight: 700, marginBottom: "8px" } }, "Proposed changes"),

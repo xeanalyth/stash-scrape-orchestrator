@@ -720,16 +720,25 @@ def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
     scene_id = str(args.get("scene_id") or "")
     state = load_scan_state()
     item = (state.get("items") or {}).get(scene_id)
-    if not item or not item.get("preview"):
-        raise core.OrchestratorError(
-            f"no stored preview for scene {scene_id}; run a scan first")
+    if not item:
+        # A stale review entry (for example after a new scan replaced state)
+        # should not break the page.  The UI renders it with the current
+        # thumbnail and a "no stored preview" note.
+        return {
+            "id": scene_id,
+            "status": "no_preview",
+            "title": "",
+            "file": "",
+            "preview": None,
+            "scan_error": "no stored preview; run a scan first",
+        }
     return {
         "id": scene_id,
         "status": item.get("status"),
         "title": item.get("title"),
         "file": item.get("file"),
         "preview": item.get("preview"),
-        "error": item.get("error") or "",
+        "scan_error": item.get("error") or "",
     }
 
 
