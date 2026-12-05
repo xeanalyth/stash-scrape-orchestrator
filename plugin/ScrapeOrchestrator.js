@@ -1537,6 +1537,14 @@
                     type: "button",
                     style: { ...pageButton, minWidth: "36px", textAlign: "center" },
                     disabled: index <= 0,
+                    title: "First item",
+                    "aria-label": "First item",
+                    onClick: () => goToIndex(0),
+                  }, "⇤"),
+                  h("button", {
+                    type: "button",
+                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+                    disabled: index <= 0,
                     title: "Previous item",
                     "aria-label": "Previous item",
                     onClick: () => goToIndex(index - 1),
@@ -1552,7 +1560,15 @@
                         goToIndex(nextUnactionedIndex);
                       }
                     },
-                  }, "→")),
+                  }, "→"),
+                  h("button", {
+                    type: "button",
+                    style: { ...pageButton, minWidth: "36px", textAlign: "center" },
+                    disabled: pending.length === 0 || index >= pending.length - 1,
+                    title: "Last item",
+                    "aria-label": "Last item",
+                    onClick: () => goToIndex(pending.length - 1),
+                  }, "⇥")),
                 current && preview
                   ? h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px,390px) minmax(0,1fr)", gap: "18px" } },
                       h("div", null,
