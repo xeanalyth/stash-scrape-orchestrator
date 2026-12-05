@@ -244,7 +244,7 @@
   function Thumb({ src, label, selected, onClick }) {
     const [failed, setFailed] = React.useState(false);
     const style = {
-      width: "100%", height: "105px", objectFit: "cover",
+      width: "100%", height: "auto", aspectRatio: "16 / 9", objectFit: "cover",
       borderRadius: "8px", display: "block",
       border: selected ? `3px solid ${COLORS.ok}` : `1px solid ${COLORS.line}`,
       background: COLORS.panel, cursor: onClick ? "pointer" : "default",
