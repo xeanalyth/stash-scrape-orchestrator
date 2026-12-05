@@ -211,6 +211,11 @@ def scrape_scene(base_url: str, scraper_id: str, title: str,
     if title:
         scene_input["title"] = title
     if url:
+        url = str(url).strip()
+        # Never send placeholders such as "{url}" or None to Stash.
+        if not re.match(r"^https?://", url, re.I):
+            url = None
+    if url:
         scene_input["urls"] = [url]
     fields = SCENE_FIELDS_WITH_IMAGE if include_image else SCENE_FIELDS
     query = f"""
@@ -359,6 +364,33 @@ def resolve_entries(entries: Iterable[str],
             seen.add(scraper.id)
             resolved.append(scraper)
     return resolved
+
+
+def resolve_scraper(base_url: str, value: str) -> Optional[Scraper]:
+    """Resolve an id or display name to the canonical listScrapers entry."""
+    wanted = str(value or "").strip()
+    if not wanted:
+        return None
+    scrapers = list_scrapers(base_url)
+    for scraper in scrapers:
+        if scraper.id == wanted:
+            return scraper
+    matches = [scraper for scraper in scrapers
+               if scraper.id.casefold() == wanted.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    matches = [scraper for scraper in scrapers
+               if normalize_name(scraper.name) == normalize_name(wanted)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def resolve_scraper_id(base_url: str, value: str,
+                       timeout: float = 60.0) -> Optional[str]:
+    """Return the canonical listScrapers id for an id or display name."""
+    scraper = resolve_scraper(base_url, value)
+    return scraper.id if scraper else None
 
 
 def filename_domains(value: str) -> List[str]:
@@ -529,8 +561,9 @@ def search_hint_candidates(title: str, scrapers: Sequence[Scraper],
 
 
 def supports_title(scraper: Scraper) -> bool:
-    # FRAGMENT scrapers use a {url} placeholder and cannot run from a title.
-    return not scraper.supported or "NAME" in scraper.supported
+    # URL/fragment scrapers cannot run from a title. Require an explicit NAME
+    # capability; unknown/empty supported lists are treated as URL-only.
+    return "NAME" in scraper.supported
 
 
 def build_tiers(filename: Optional[str], url: Optional[str],
@@ -1107,8 +1140,7 @@ def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
 
     def run(candidate: Candidate) -> Scored:
         target_url = candidate.url or url
-        if (not target_url and candidate.scraper.supported
-                and "NAME" not in candidate.scraper.supported):
+        if not target_url and "NAME" not in candidate.scraper.supported:
             return Scored(
                 candidate, {}, 0.0, 0.0, ["needs a URL"], 0.0,
                 "skipped: scraper needs a URL")

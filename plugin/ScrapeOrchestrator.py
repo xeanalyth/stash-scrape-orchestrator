@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import sys
@@ -36,6 +37,14 @@ APPLIED_PATH = Path(os.environ.get(
     "SCRAPE_ORCHESTRATOR_APPLIED", HERE / "applied.json"))
 SKIPPED_PATH = Path(os.environ.get(
     "SCRAPE_ORCHESTRATOR_SKIPPED", HERE / "skipped.json"))
+
+
+class GracefulStop(Exception):
+    """Raised on SIGTERM so the plugin can exit with valid JSON."""
+
+
+def _sigterm_handler(signum, frame):
+    raise GracefulStop()
 
 
 def answer(output: Any = None, error: Optional[str] = None) -> None:
@@ -193,6 +202,25 @@ SCENE_FIELDS = """
   stash_ids { endpoint stash_id }
   organized
 """
+
+
+def canonical_scraper(base_url: str, value: str, url: Optional[str]
+                      ) -> tuple:
+    """Return (scraper_id, url) validated against listScrapers."""
+    scraper = core.resolve_scraper(base_url, value)
+    if scraper:
+        if scraper.id != value:
+            log(f"scraper id {value!r} -> {scraper.id!r}")
+        value = scraper.id
+    if url is not None:
+        text = str(url).strip()
+        if not re.match(r"^https?://", text, re.I):
+            log(f"ignoring non-URL scraper input {url!r}")
+            url = None
+    if not url and scraper and "NAME" not in scraper.supported:
+        raise core.OrchestratorError(
+            f"scraper {value} needs a URL but none is available")
+    return value, url
 
 
 def get_scene(base_url: str, scene_id: str, timeout: float) -> Dict[str, Any]:
@@ -909,6 +937,11 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         state["status"] = "done"
         state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         state["scanned"] = len(order)
+    except GracefulStop:
+        log("scan interrupted by signal; saving state")
+        state["status"] = "stopped"
+        state["pid"] = None
+        state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     finally:
         state["stop_requested"] = False
         state["stop_requested_at"] = None
@@ -1194,6 +1227,8 @@ def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[st
     scraper_id = str(args.get("scraper") or "")
     title = str(args.get("title") or "")
     url = args.get("url")
+    if scraper_id:
+        scraper_id, url = canonical_scraper(base_url, scraper_id, url)
     if not scraper_id:
         raise core.OrchestratorError("scraper is required")
     config = core.load_config(CONFIG_PATH)
@@ -1252,6 +1287,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     scraper_id = str(args.get("scraper") or "")
     title = str(args.get("title") or "")
     url = args.get("url")
+    if scraper_id:
+        scraper_id, url = canonical_scraper(base_url, scraper_id, url)
     fields = {str(field) for field in args.get("fields") or []}
     excluded_performers = {
         core.name_key(str(value))
@@ -1625,6 +1662,10 @@ def main() -> int:
         return 0
     args = payload.get("args") or {}
     connection = payload.get("server_connection") or {}
+    try:
+        signal.signal(signal.SIGTERM, _sigterm_handler)
+    except (ValueError, OSError):
+        pass
     mode = str(args.get("mode") or "").strip().lower()
     try:
         if mode == "preview":
