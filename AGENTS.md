@@ -313,6 +313,9 @@ The manifest hash is SHA-256 over the concatenated `HASH_FILES` in
 - Old scan processes keep their loaded Python code. If you change state
   handling mid-scan, restart/stop the scan or rely on the separate
   `applied.json` / `skipped.json` files.
+- `scan_status` self-heals: if `status: running` points at a pid that no longer
+  exists (for example after a plugin reload), it marks the scan `stopped` so
+  Start works again.
 - `candidate_image` re-runs the scraper for the selected candidate, using
   `candidate.source_url` when present. Keep that URL per candidate; using the
   first scene URL breaks multi-URL results.

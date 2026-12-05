@@ -802,6 +802,14 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     state = load_scan_state()
     if not state:
         return {"status": "none", "items": [], "total": 0, "scanned": 0}
+    # Self-heal a scan whose process died (for example after a plugin reload)
+    # so the UI can start a new one instead of staying stuck on RUNNING.
+    if state.get("status") == "running" and not pid_alive(state.get("pid")):
+        log(f"scan process pid={state.get('pid')} is gone; marking stopped")
+        state["status"] = "stopped"
+        state["pid"] = None
+        state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        save_scan_state(state)
     applied = applied_scene_ids(state)
     skipped = load_skipped_ids()
     pending = []
