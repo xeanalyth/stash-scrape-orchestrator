@@ -945,6 +945,50 @@ def review_mark(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     return {"scene_id": scene_id, "status": status}
 
 
+def delete_scene(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Delete a scene through Stash so normal hooks run, then hide it here."""
+    base_url = stash_graphql_url(connection)
+    scene_id = str(args.get("scene_id") or "")
+    if not scene_id:
+        raise core.OrchestratorError("scene_id is required")
+    delete_file = bool(args.get("delete_file"))
+    delete_generated = bool(args.get("delete_generated"))
+    input_value: Dict[str, Any] = {"id": scene_id}
+    if delete_file:
+        input_value["delete_file"] = True
+    if delete_generated:
+        input_value["delete_generated"] = True
+    mutation = """
+      mutation($input: SceneDestroyInput!) {
+        sceneDestroy(input: $input)
+      }
+    """
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    result = core.graphql(
+        base_url, mutation, {"input": input_value}, timeout=timeout)
+    if result.get("errors"):
+        raise core.OrchestratorError(
+            "sceneDestroy failed: " + json.dumps(result["errors"]))
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    if item:
+        item["status"] = "ignored"
+    save_skipped_ids(load_skipped_ids() | {scene_id})
+    save_scan_state(state)
+    log(
+        f"deleted scene={scene_id} delete_file={delete_file} "
+        f"delete_generated={delete_generated}"
+    )
+    return {
+        "scene_id": scene_id,
+        "deleted": bool((result.get("data") or {}).get("sceneDestroy")),
+        "delete_file": delete_file,
+        "delete_generated": delete_generated,
+    }
+
+
 def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     """Return one candidate's downloaded image as a data URL for previewing."""
     base_url = stash_graphql_url(connection)
@@ -1367,6 +1411,8 @@ def main() -> int:
             answer(output=review_mark(connection, args))
         elif mode == "candidate_image":
             answer(output=candidate_image(connection, args))
+        elif mode == "delete_scene":
+            answer(output=delete_scene(connection, args))
         elif mode == "apply":
             result = apply_selected(connection, args)
             try:

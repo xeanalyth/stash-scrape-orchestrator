@@ -884,6 +884,11 @@
     const [applyJobs, setApplyJobs] = React.useState([]);
     const processingRef = React.useRef(false);
     const jobSeq = React.useRef(0);
+    const [deleteOpen, setDeleteOpen] = React.useState(false);
+    const [deleteFile, setDeleteFile] = React.useState(false);
+    const [deleteGenerated, setDeleteGenerated] = React.useState(false);
+    const [deleting, setDeleting] = React.useState(false);
+    const [deleteError, setDeleteError] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
     const [coverChoice, setCoverChoice] = React.useState("current");
     const [excludedPerformers, setExcludedPerformers] = React.useState([]);
@@ -983,6 +988,8 @@
       setCurrent(null);
       setRows([]);
       setSelected(0);
+      setDeleteOpen(false);
+      setDeleteError("");
       if (!item) return;
       let cancelled = false;
       runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
@@ -1090,6 +1097,26 @@
     const ignoreItem = () => {
       if (!item) return;
       mark("ignored");
+    };
+
+    const deleteCurrentScene = async () => {
+      if (!item) return;
+      setDeleting(true);
+      setDeleteError("");
+      try {
+        await runOperation({
+          mode: "delete_scene",
+          scene_id: item.id,
+          delete_file: deleteFile,
+          delete_generated: deleteGenerated,
+        });
+        setDeleteOpen(false);
+        await refresh();
+      } catch (exc) {
+        setDeleteError(String(exc && exc.message || exc));
+      } finally {
+        setDeleting(false);
+      }
     };
 
     const apply = () => {
@@ -1259,6 +1286,9 @@
     const pageButton = {
       ...S.button, position: "static", right: "auto", bottom: "auto",
       zIndex: "auto", boxShadow: "none",
+    };
+    const dangerButton = {
+      ...pageButton, borderColor: COLORS.error, color: COLORS.error,
     };
     const toggleValue = (value, list, setList) => {
       setList(list.includes(value)
@@ -1646,6 +1676,13 @@
                             h("button", { type: "button", style: pageButton,
                               onClick: ignoreItem }, "Ignore")),
                         ),
+                        h("div", { style: { marginTop: "12px" } },
+                          h("button", {
+                            type: "button", style: dangerButton,
+                            disabled: Boolean(currentJob)
+                              || Boolean(currentDeepenJob),
+                            onClick: () => setDeleteOpen(true),
+                          }, "Delete scene")),
                       ),
                       h("div", null,
                         candidate && h("div", null,
@@ -1767,6 +1804,62 @@
                                     ? "Apply & Previous"
                                     : "Apply selected & next"))))))
                   : h("div", { style: S.muted }, "Loading preview…")))),
+      deleteOpen && h("div", {
+        style: S.overlay,
+        onMouseDown: (e) => {
+          if (e.target === e.currentTarget && !deleting) setDeleteOpen(false);
+        },
+      },
+        h("div", {
+          style: { ...S.modal, width: "min(520px, 94vw)" },
+          onMouseDown: (e) => e.stopPropagation(),
+        },
+          h("div", { style: S.header },
+            h("div", { style: { fontWeight: 700, fontSize: "15px" } },
+              "Delete scene?"),
+            h("button", {
+              type: "button", style: pageButton, disabled: deleting,
+              onClick: () => setDeleteOpen(false),
+            }, "Close")),
+          h("div", { style: S.body },
+            h("div", { style: { marginBottom: "12px" } },
+              item && (item.file || item.title || `scene ${item.id}`)),
+            h("label", {
+              style: { display: "flex", gap: "8px", alignItems: "center",
+                marginBottom: "8px" },
+            },
+              h("input", {
+                type: "checkbox", checked: deleteFile,
+                onChange: (e) => setDeleteFile(e.target.checked),
+              }),
+              "Delete the file from disk"),
+            h("label", {
+              style: { display: "flex", gap: "8px", alignItems: "center",
+                marginBottom: "8px" },
+            },
+              h("input", {
+                type: "checkbox", checked: deleteGenerated,
+                onChange: (e) => setDeleteGenerated(e.target.checked),
+              }),
+              "Delete generated files (sprites, previews, …)"),
+            deleteError && h("div", {
+              style: { ...S.error, marginBottom: "8px" },
+            }, deleteError),
+            h("div", {
+              style: { display: "flex", justifyContent: "flex-end",
+                gap: "8px", marginTop: "14px" },
+            },
+              h("button", {
+                type: "button", style: pageButton, disabled: deleting,
+                onClick: () => setDeleteOpen(false),
+              }, "Cancel"),
+              h("button", {
+                type: "button",
+                style: { ...S.primary, background: COLORS.error,
+                  borderColor: COLORS.error },
+                disabled: deleting,
+                onClick: deleteCurrentScene,
+              }, deleting ? "Deleting…" : "Delete scene"))))),
       applyJobs.length > 0 && h("div", { style: { marginTop: "14px" } },
         h("div", {
           style: { display: "flex", alignItems: "center",

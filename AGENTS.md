@@ -96,6 +96,7 @@ All calls use `runPluginOperation` and an args map with `mode`:
 | `review_mark` | Set an item status (`applied`, `ignored`, `pending`). |
 | `candidate_image` | Download one candidate image as a data URL. |
 | `deepen` | Re-scrape a stored scene past the first-pass early stop. |
+| `delete_scene` | Delete a scene through `sceneDestroy`; optional file/generated deletion. |
 | `apply` | Scrape and write selected fields via `sceneUpdate`. |
 
 Important: `runPluginOperation` returns the plugin answer object directly
