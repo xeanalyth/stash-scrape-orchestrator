@@ -875,6 +875,7 @@
     const [folder, setFolder] = React.useState("/data/media/Adult/2026");
     const [limit, setLimit] = React.useState(50);
     const [skipExistingUrls, setSkipExistingUrls] = React.useState(false);
+    const [stopping, setStopping] = React.useState(false);
     const [index, setIndex] = React.useState(0);
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(0);
@@ -908,6 +909,10 @@
       const timer = setInterval(refresh, 2000);
       return () => clearInterval(timer);
     }, []);
+
+    React.useEffect(() => {
+      if (!state || state.status !== "running") setStopping(false);
+    }, [state && state.status]);
 
     const pending = (state && state.items) || [];
     const visibleItems = pending.filter((entry) => !applyJobs.some((job) =>
@@ -1509,16 +1514,20 @@
           Object.keys(counts).length > 0 && h("span", { style: S.muted },
             Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(" · ")),
           state.status === "running" && h("button", {
-            type: "button", style: { ...pageButton, marginLeft: "auto" },
+            type: "button",
+            style: { ...pageButton, marginLeft: "auto" },
+            disabled: stopping,
             onClick: async () => {
+              setStopping(true);
               try {
                 await runOperation({ mode: "scan_stop" });
                 await refresh();
               } catch (exc) {
                 setError(String(exc && exc.message || exc));
+                setStopping(false);
               }
             },
-          }, "Stop scan")),
+          }, stopping ? "STOPPING" : "Stop scan")),
         h("div", { style: { height: "8px", background: COLORS.line, borderRadius: "4px", overflow: "hidden" } },
           h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } }))),
 
