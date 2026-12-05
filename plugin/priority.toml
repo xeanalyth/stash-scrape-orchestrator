@@ -10,6 +10,8 @@ timeout_seconds = 45
 concurrency = 6
 min_score = 0.58
 max_fallback = 24
+max_results_per_scraper = 5
+max_candidates = 40
 
 [priority]
 # Primary lookup sites. These are tried whenever the source site is unknown or

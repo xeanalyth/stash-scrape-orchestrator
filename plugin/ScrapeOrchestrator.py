@@ -319,6 +319,8 @@ def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -
             "seconds": round(scored.seconds, 3),
             "error": scored.error,
             "source_url": scored.candidate.url or "",
+            "result_index": scored.candidate.result_index,
+            "result_url": scored.candidate.result_url or "",
             "url_match": bool(scored.candidate.url),
         })
     return data
@@ -435,6 +437,10 @@ def preview_scene(base_url: str, current: Dict[str, Any],
     timeout = float(args.get("timeout") or orchestrator.get("timeout_seconds", 45))
     concurrency = int(args.get("concurrency") or orchestrator.get("concurrency", 6))
     min_score = float(args.get("min_score") or orchestrator.get("min_score", 0.58))
+    max_results = int(
+        args.get("max_results_per_scraper")
+        or orchestrator.get("max_results_per_scraper", 5))
+    max_candidates = int(orchestrator.get("max_candidates", 40))
     scene_id = str(current.get("id") or "")
 
     title = scene_title(current)
@@ -498,7 +504,8 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         log(f"preview scene={scene_id} tier={tier_name} "
             f"scrapers={len(candidates)} deepen={deepen}")
         scored = core.run_tier(
-            base_url, tier_name, candidates, title, url, timeout, concurrency)
+            base_url, tier_name, candidates, title, url, timeout, concurrency,
+            max_results=max_results)
         all_scored.extend(scored)
         if scored:
             tier_best = scored[0]
@@ -536,7 +543,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         candidate["weak"] = float(candidate.get("score") or 0) < threshold
         candidate["required_score"] = round(threshold, 3)
         provisional.append(candidate)
-        if len(provisional) >= 16:
+        if len(provisional) >= max_candidates:
             break
     provisional.sort(
         key=lambda value: float(value.get("score") or 0), reverse=True)
@@ -683,8 +690,16 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             "preview": out,
         }
 
+    def candidate_key(candidate: Dict[str, Any]) -> str:
+        return "|".join([
+            str(candidate.get("scraper") or ""),
+            str(candidate.get("result_url") or ""),
+            str(candidate.get("result_index") or ""),
+            str(candidate.get("title") or ""),
+        ])
+
     existing = {
-        str(candidate.get("scraper")): candidate
+        candidate_key(candidate): candidate
         for candidate in stored.get("candidates") or []
         if candidate.get("scraper")
     }
@@ -693,11 +708,12 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         scraper_id = str(candidate.get("scraper") or "")
         if not scraper_id:
             continue
-        if scraper_id not in existing:
-            existing[scraper_id] = candidate
+        key = candidate_key(candidate)
+        if key not in existing:
+            existing[key] = candidate
             added.append(scraper_id)
-        elif (candidate.get("score") or 0) > (existing[scraper_id].get("score") or 0):
-            existing[scraper_id] = candidate
+        elif (candidate.get("score") or 0) > (existing[key].get("score") or 0):
+            existing[key] = candidate
 
     merged = sorted(
         existing.values(), key=lambda value: float(value.get("score") or 0),
@@ -1495,8 +1511,11 @@ def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[st
     config = core.load_config(CONFIG_PATH)
     timeout = float((config.get("orchestrator") or {}).get(
         "timeout_seconds", 45))
-    scene, error, _ = core.scrape_scene(
+    result_index = int(args.get("result_index") or 0)
+    result_url = args.get("result_url")
+    scenes, error, _ = core.scrape_scene_results(
         base_url, scraper_id, title, url, timeout, include_image=True)
+    scene = core.choose_scene(scenes, result_index, result_url)
     if not scene:
         raise core.OrchestratorError(
             f"scraper {scraper_id} returned no image: {error or 'empty'}")
@@ -1641,8 +1660,11 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         }
 
     log(f"apply scrape scene={scene_id} scraper={scraper_id} url={url or '-'}")
-    scene, error, _ = core.scrape_scene(
+    result_index = int(args.get("result_index") or 0)
+    result_url = args.get("result_url")
+    scenes, error, _ = core.scrape_scene_results(
         base_url, scraper_id, title, url, timeout, include_image=True)
+    scene = core.choose_scene(scenes, result_index, result_url)
     if not scene:
         raise core.OrchestratorError(
             f"scraper {scraper_id} returned no result: {error or 'empty'}")

@@ -344,7 +344,10 @@
       candidate.weak && h("span", {
         style: { color: COLORS.error, fontSize: "10px", fontWeight: 700 },
       }, "WEAK"),
-      h("span", { style: { minWidth: "124px", color: COLORS.muted } }, candidate.scraper),
+      h("span", { style: { minWidth: "124px", color: COLORS.muted } },
+        candidate.result_index
+          ? `${candidate.scraper} #${Number(candidate.result_index) + 1}`
+          : candidate.scraper),
       h("span", { style: { flex: 1, minWidth: 0 } },
         h("div", null, title),
         h("div", { style: { ...S.muted, fontSize: "12px" } },
@@ -451,6 +454,8 @@
           scraper: candidate.scraper,
           title: preview.source_title,
           url: candidate.source_url || preview.source_url,
+          result_index: candidate.result_index || 0,
+          result_url: candidate.result_url || "",
           fields,
           organized: markOrganized,
         });
@@ -630,7 +635,8 @@
       setDeleteTags([]);
       setDeleteUrls([]);
       if (!item || !candidate || !preview) return;
-      const key = `${item.id}:${candidate.scraper}`;
+      const key = `${item.id}:${candidate.scraper}:`
+        + `${candidate.result_index || 0}:${candidate.result_url || ""}`;
       if (imageCache.current[key]) {
         setCandidateImage(imageCache.current[key]);
         return;
@@ -642,6 +648,8 @@
           scraper: candidate.scraper,
           title: preview.source_title,
           url: candidate.source_url || preview.source_url,
+          result_index: candidate.result_index || 0,
+          result_url: candidate.result_url || "",
         }).then((data) => {
           if (cancelled) return;
           const src = data && data.image;
@@ -744,6 +752,8 @@
           scraper: candidate.scraper,
           title: preview.source_title,
           url: candidate.source_url || preview.source_url,
+          result_index: candidate.result_index || 0,
+          result_url: candidate.result_url || "",
           fields,
           organized: markOrganized,
         });
@@ -1118,7 +1128,8 @@
       // new scraped thumbnail instead of the existing scene cover.
       setCoverChoice(preview && preview.filename_only ? "scraper" : "current");
       if (!item || !candidate || !preview) return;
-      const key = `${item.id}:${candidate.scraper}`;
+      const key = `${item.id}:${candidate.scraper}:`
+        + `${candidate.result_index || 0}:${candidate.result_url || ""}`;
       if (imageCache.current[key]) {
         setCandidateImage(imageCache.current[key]);
         return;
@@ -1129,6 +1140,8 @@
         scraper: candidate.scraper,
         title: preview.source_title,
         url: candidate.source_url || preview.source_url,
+        result_index: candidate.result_index || 0,
+        result_url: candidate.result_url || "",
       }).then((data) => {
         if (cancelled) return;
         const src = data && data.image;
@@ -1371,6 +1384,8 @@
               scraper: targetCandidate.scraper,
               title: targetPreview.source_title,
               url: targetCandidate.source_url || targetPreview.source_url,
+              result_index: targetCandidate.result_index || 0,
+              result_url: targetCandidate.result_url || "",
               fields,
               organized: markOrganized,
               excluded_performers: excludedPerformers,

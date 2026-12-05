@@ -102,6 +102,8 @@ class Candidate:
     tier: str
     reason: str
     url: Optional[str] = None
+    result_index: int = 0
+    result_url: Optional[str] = None
 
 
 @dataclass
@@ -205,9 +207,10 @@ def list_scrapers(base_url: str) -> List[Scraper]:
     return [scraper for scraper in scrapers if scraper.id]
 
 
-def scrape_scene(base_url: str, scraper_id: str, title: str,
-                 url: Optional[str], timeout: float,
-                 include_image: bool = False) -> Tuple[Dict[str, Any], str, float]:
+def scrape_scene_results(base_url: str, scraper_id: str, title: str,
+                         url: Optional[str], timeout: float,
+                         include_image: bool = False
+                         ) -> Tuple[List[Dict[str, Any]], str, float]:
     scene_input: Dict[str, Any] = {}
     if title:
         scene_input["title"] = title
@@ -234,16 +237,33 @@ def scrape_scene(base_url: str, scraper_id: str, title: str,
     scenes = (result.get("data") or {}).get("scrapeSingleScene") or []
     errors = result.get("errors") or []
     error = str(errors[0].get("message") or "") if errors else ""
-    for scene in scenes:
-        if isinstance(scene, dict) and (
-                scene.get("title") or scene.get("urls") or scene.get("code")):
-            return scene, error, elapsed
-    return {}, error, elapsed
+    usable = [
+        scene for scene in scenes
+        if isinstance(scene, dict)
+        and (scene.get("title") or scene.get("urls") or scene.get("code"))
+    ]
+    return usable, error, elapsed
 
 
-# ---------------------------------------------------------------------------
-# Config and candidate selection
-# ---------------------------------------------------------------------------
+def scrape_scene(base_url: str, scraper_id: str, title: str,
+                 url: Optional[str], timeout: float,
+                 include_image: bool = False
+                 ) -> Tuple[Dict[str, Any], str, float]:
+    scenes, error, elapsed = scrape_scene_results(
+        base_url, scraper_id, title, url, timeout, include_image=include_image)
+    return (scenes[0] if scenes else {}), error, elapsed
+
+
+def choose_scene(scenes: Sequence[Dict[str, Any]], result_index: int = 0,
+                 result_url: Optional[str] = None) -> Dict[str, Any]:
+    """Select the previewed result from a scraper's returned scenes."""
+    if result_url:
+        for scene in scenes:
+            if result_url in (scene.get("urls") or []):
+                return scene
+    if 0 <= result_index < len(scenes):
+        return scenes[result_index]
+    return scenes[0] if scenes else {}
 
 
 def load_config(path: Path) -> Dict[str, Any]:
@@ -1092,9 +1112,11 @@ def normalize_tag(value: str, apply_config: Optional[Dict[str, Any]] = None,
 def apply_result(base_url: str, scene_id: str, source_title: str,
                  source_url: Optional[str], candidate: Candidate,
                  timeout: float) -> Dict[str, Any]:
-    scene, error, _ = scrape_scene(
+    scenes, error, _ = scrape_scene_results(
         base_url, candidate.scraper.id, source_title, source_url, timeout,
         include_image=True)
+    scene = choose_scene(
+        scenes, candidate.result_index, candidate.result_url)
     if not scene:
         raise OrchestratorError(
             f"could not re-fetch winning result: {error or 'empty result'}")
@@ -1167,29 +1189,38 @@ def title_from_path(path: str) -> str:
 
 def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
              title: str, url: Optional[str], timeout: float,
-             concurrency: int) -> List[Scored]:
+             concurrency: int, max_results: int = 5) -> List[Scored]:
     if not candidates:
         return []
     workers = max(1, min(concurrency, len(candidates)))
     scored: List[Scored] = []
 
-    def run(candidate: Candidate) -> Scored:
+    def run(candidate: Candidate) -> List[Scored]:
         target_url = candidate.url or url
         if not target_url and "NAME" not in candidate.scraper.supported:
-            return Scored(
+            return [Scored(
                 candidate, {}, 0.0, 0.0, ["needs a URL"], 0.0,
-                "skipped: scraper needs a URL")
-        scene, error, seconds = scrape_scene(
+                "skipped: scraper needs a URL")]
+        scenes, error, seconds = scrape_scene_results(
             base_url, candidate.scraper.id, title, target_url, timeout)
-        if not scene:
-            return Scored(candidate, {}, 0.0, 0.0, [], seconds, error)
-        score, title_value, reasons = score_scene(
-            title, target_url, scene, url_matched=bool(candidate.url))
-        return Scored(candidate, scene, score, title_value, reasons, seconds)
+        if not scenes:
+            return [Scored(candidate, {}, 0.0, 0.0, [], seconds, error)]
+        output = []
+        for index, scene in enumerate(scenes[:max(1, max_results)]):
+            result_url = (scene.get("urls") or [None])[0]
+            result = Candidate(
+                candidate.scraper, candidate.tier, candidate.reason,
+                url=candidate.url, result_index=index,
+                result_url=str(result_url) if result_url else None)
+            score, title_value, reasons = score_scene(
+                title, target_url, scene, url_matched=bool(candidate.url))
+            output.append(Scored(
+                result, scene, score, title_value, reasons, seconds))
+        return output
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for item in pool.map(run, candidates):
-            scored.append(item)
+        for group in pool.map(run, candidates):
+            scored.extend(group)
     scored.sort(key=lambda item: (item.score, item.seconds), reverse=True)
     return scored
 

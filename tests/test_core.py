@@ -69,6 +69,17 @@ class ResolveEntryTests(unittest.TestCase):
         self.assertEqual(core.resolve_entries(["Same Name"], scrapers), [])
 
 
+class ChooseSceneTests(unittest.TestCase):
+    def test_select_by_url_then_index(self):
+        scenes = [{"urls": ["https://a/1"]}, {"urls": ["https://b/2"]}]
+        self.assertEqual(
+            core.choose_scene(scenes, 1), scenes[1])
+        self.assertEqual(
+            core.choose_scene(scenes, 0, "https://b/2"), scenes[1])
+        self.assertEqual(
+            core.choose_scene(scenes, 99), scenes[0])
+
+
 class ConfigWarningTests(unittest.TestCase):
     def test_unresolved_reported(self):
         scrapers = [scraper("pornhub", "Pornhub")]
