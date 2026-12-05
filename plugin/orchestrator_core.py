@@ -315,13 +315,44 @@ def _host_matches(domain: str, host: str) -> bool:
 
 def resolve_entries(entries: Iterable[str],
                     scrapers: Sequence[Scraper]) -> List[Scraper]:
-    by_id = {scraper.id.casefold(): scraper for scraper in scrapers}
-    by_name = {normalize_name(scraper.name): scraper for scraper in scrapers}
+    """Resolve configured scraper entries to scrapers.
+
+    IDs from listScrapers are the canonical reference. Exact IDs are checked
+    first, then unique case-insensitive IDs, then unique display names. This
+    avoids collisions such as the two installed xHamster scrapers
+    (id xhamster and id Xhamster).
+    """
+    by_id = {scraper.id: scraper for scraper in scrapers}
+    by_id_fold = {}
+    ambiguous_ids = set()
+    for scraper in scrapers:
+        key = scraper.id.casefold()
+        if key in by_id_fold and by_id_fold[key].id != scraper.id:
+            ambiguous_ids.add(key)
+        else:
+            by_id_fold[key] = scraper
+    by_name = {}
+    ambiguous_names = set()
+    for scraper in scrapers:
+        key = normalize_name(scraper.name)
+        if key in by_name and by_name[key].id != scraper.id:
+            ambiguous_names.add(key)
+        else:
+            by_name[key] = scraper
+
     resolved = []
     seen = set()
     for entry in entries:
-        key = str(entry).casefold()
-        scraper = by_id.get(key) or by_name.get(normalize_name(str(entry)))
+        raw = str(entry)
+        scraper = by_id.get(raw)
+        if not scraper:
+            key = raw.casefold()
+            if key not in ambiguous_ids:
+                scraper = by_id_fold.get(key)
+        if not scraper:
+            key = normalize_name(raw)
+            if key not in ambiguous_names:
+                scraper = by_name.get(key)
         if not scraper:
             continue
         if scraper.id not in seen:

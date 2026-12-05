@@ -15,14 +15,14 @@ max_fallback = 24
 # Primary lookup sites. These are tried whenever the source site is unknown or
 # when the source-matched scrapers do not produce a credible match.
 primary = [
-  "Pornhub",
+  "pornhub",
   "xnxx-script",
   "xvideos",
-  "xhamster",
 ]
 
 # Collection scrapers for sites that show up often in the media folders.
 secondary = [
+  "xhamster",
   "fuxxx-script",
   "01tube-script",
   "iceporn",
