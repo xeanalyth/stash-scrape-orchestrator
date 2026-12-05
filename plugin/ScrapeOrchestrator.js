@@ -543,10 +543,8 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(0);
     const [rows, setRows] = React.useState([]);
+    const [applying, setApplying] = React.useState(false);
     const [markOrganized, setMarkOrganized] = React.useState(false);
-    const [applyJobs, setApplyJobs] = React.useState([]);
-    const processingRef = React.useRef(false);
-    const jobSeq = React.useRef(0);
     const [candidateImage, setCandidateImage] = React.useState("");
     const imageCache = React.useRef({});
 
@@ -880,8 +878,10 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(0);
     const [rows, setRows] = React.useState([]);
-    const [applying, setApplying] = React.useState(false);
     const [markOrganized, setMarkOrganized] = React.useState(false);
+    const [applyJobs, setApplyJobs] = React.useState([]);
+    const processingRef = React.useRef(false);
+    const jobSeq = React.useRef(0);
     const [candidateImage, setCandidateImage] = React.useState("");
     const [coverChoice, setCoverChoice] = React.useState("current");
     const [excludedPerformers, setExcludedPerformers] = React.useState([]);
