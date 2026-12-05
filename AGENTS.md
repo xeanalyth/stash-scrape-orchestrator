@@ -89,7 +89,7 @@ All calls use `runPluginOperation` and an args map with `mode`:
 | --- | --- |
 | `preview` | Live preview for one scene (`scene_id`). |
 | `bulk_list` | List candidate scenes without scanning. |
-| `scan` | Background scan task; writes previews to state as it goes. |
+| `scan` | Background scan task; writes previews to state as it goes. Args include `skip_existing_urls`. |
 | `scan_status` | Progress, counts and the pending review list. |
 | `scan_stop` | Terminate a running scan task. |
 | `review_get` | Stored preview for one scene. |

@@ -580,9 +580,11 @@ def bulk_list(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
             continue
 
     randomize = bool(args.get("random")) and not numeric_ids
-    pool_size = (min(1000, max(limit * 20, 100)) if randomize
-                 else (limit if effective_scope == "all" and not numeric_ids
-                       else min(500, limit * 5)))
+    pool_size = (
+        min(1000, max(limit * 20, 100))
+        if randomize or skip_existing_urls
+        else (limit if effective_scope == "all" and not numeric_ids
+              else min(500, limit * 5)))
     variables: Dict[str, Any] = {
         "page": 1,
         "per": pool_size,
