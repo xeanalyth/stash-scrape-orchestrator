@@ -454,8 +454,13 @@ def preview_scene(base_url: str, current: Dict[str, Any],
             # A real source-URL match can stop at min_score. Filename/title
             # only matches must clear the higher bar, otherwise keep looking
             # in the remaining tiers.
-            tier_threshold = (min_score if tier_best.candidate.url
-                              else min_score + 0.10)
+            if filename_only:
+                # Filename-only scans are explicit recovery attempts: accept
+                # very low similarity instead of stopping on the normal bar.
+                tier_threshold = 0.10
+            else:
+                tier_threshold = (min_score if tier_best.candidate.url
+                                  else min_score + 0.10)
             if not deepen and tier_best.score >= tier_threshold:
                 stopped_tier = tier_name
                 break
@@ -470,8 +475,11 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         annotate_candidate(base_url, candidate, apply_config, timeout, match_cache)
         # A URL-matched source can pass at min_score. Filename/title-only
         # matches must be clearly better; generic-word overlap is not enough.
-        threshold = (min_score if candidate.get("url_match")
-                     else min_score + 0.10)
+        if filename_only:
+            threshold = 0.10
+        else:
+            threshold = (min_score if candidate.get("url_match")
+                         else min_score + 0.10)
         candidate["weak"] = float(candidate.get("score") or 0) < threshold
         candidate["required_score"] = round(threshold, 3)
         provisional.append(candidate)
@@ -480,7 +488,10 @@ def preview_scene(base_url: str, current: Dict[str, Any],
     provisional.sort(
         key=lambda value: float(value.get("score") or 0), reverse=True)
     strong = [value for value in provisional if not value.get("weak")]
-    if deepen:
+    if filename_only:
+        # Low-bar filename-only scans: keep every returned candidate.
+        candidates = provisional
+    elif deepen:
         # Deep scans/digs are exploratory: show every candidate, flagged weak
         # where appropriate, so the lower tiers remain inspectable.
         candidates = provisional
@@ -508,6 +519,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "prefer_filename": bool(args.get("prefer_filename")),
         "search_title": search_title,
         "filename_only": filename_only,
+        "filename_only_min_score": 0.10 if filename_only else None,
     }
 
 
