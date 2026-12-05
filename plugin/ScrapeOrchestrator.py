@@ -793,8 +793,9 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         raise core.OrchestratorError(
             "a scrape scan is already running; wait for it or stop that task")
     applied = applied_scene_ids(existing)
-    if not args.get("resume"):
-        existing = {}
+    # Preserve the existing review list across scans. Completed and pending
+    # scenes stay in state; new scans add to the order instead of wiping it.
+    # Use a fresh state file if a clean review is needed.
 
     base_url = stash_graphql_url(connection)
     config = core.load_config(CONFIG_PATH)
