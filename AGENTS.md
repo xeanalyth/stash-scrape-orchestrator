@@ -230,7 +230,11 @@ Full-page route: `/scrapeorchestrator`.
   random sampling of the matching folder; **Stop scan** while running.
 - One item at a time with arrow navigation; the right arrow goes to the
   next unactioned item. **Ignore** removes the current item from the list.
-  Applied items leave the list.
+  Applied items leave the list. The selected item is mirrored in the URL as
+  `#scene=<id>` so a refresh keeps the same review entry.
+- Background dig results are written to `scan-state.json` first. The UI
+  refreshes the review data set, and only reloads the active pane if the
+  current `#scene` id still matches the scene whose dig finished.
 - Current/Proposed table with rows: Cover, Title, Code, Date, Details, URLs,
   Studio, Performers, Tags.
 - Thumbnails live in the Cover row. Current scene thumbnail has **Open in

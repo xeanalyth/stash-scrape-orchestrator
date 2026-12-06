@@ -737,6 +737,14 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         if not item.scene:
             continue
         candidate = compact_scene(item.scene, item)
+        if url_only and url:
+            # The URL the reviewer pasted is part of the result, so it can be
+            # shown and included even when the scraper returns a canonical or
+            # different URL.
+            candidate_urls = list(candidate.get("urls") or [])
+            if url not in candidate_urls:
+                candidate_urls.insert(0, url)
+            candidate["urls"] = candidate_urls
         annotate_candidate(base_url, candidate, apply_config, timeout, match_cache)
         # A URL-matched source can pass at min_score. Filename/title-only
         # matches must be clearly better; generic-word overlap is not enough.
@@ -947,6 +955,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
                              if candidates else None),
             "tried_scrapers": fresh.get("tried_scrapers") or [],
             "deepened": int(stored.get("deepened") or 0) + 1,
+            "scene": fresh.get("scene") or stored.get("scene"),
             "source_url": fresh.get("source_url"),
             "source_title": fresh.get("source_title"),
             "ignore_existing_urls": not bool(search_url),

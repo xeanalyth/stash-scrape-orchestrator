@@ -231,6 +231,42 @@ class UrlDeepSearchHistoryTests(unittest.TestCase):
         self.assertEqual(entry["scrapers"][0]["scraper"], "new")
 
 
+class UrlOnlyCandidateTests(unittest.TestCase):
+    def test_pasted_url_is_included_in_candidate_urls(self):
+        from unittest import mock
+        scraper = plugin.core.Scraper(
+            "example", "Example", ["example.com"], ["URL"])
+        candidate = plugin.core.Candidate(
+            scraper, "source", "URL match",
+            url="https://example.com/watch/1", result_index=0,
+            result_url="https://example.com/canonical")
+        scored = plugin.core.Scored(
+            candidate, {"title": "Result",
+                        "urls": ["https://example.com/canonical"]},
+            0.9, 0.9, [], 0.1)
+        current = {"id": "42", "title": "old", "urls": [],
+                   "files": [{"path": "/media/old.mp4"}]}
+        with mock.patch.object(plugin.core, "load_config",
+                               return_value={"orchestrator": {}}), \
+                mock.patch.object(plugin.core, "list_scrapers",
+                                  return_value=[scraper]), \
+                mock.patch.object(plugin.core, "build_tiers",
+                                  return_value=[("source", [candidate])]), \
+                mock.patch.object(plugin.core, "run_tier",
+                                  return_value=[scored]), \
+                mock.patch.object(plugin.core, "config_warnings",
+                                  return_value=[]):
+            preview = plugin.preview_scene("http://stash", current, {}, {
+                "search_url": "https://example.com/watch/1",
+                "url_only": True,
+                "deepen": True,
+                "ignore_existing_urls": True,
+            })
+        urls = preview["candidates"][0]["urls"]
+        self.assertEqual(urls[0], "https://example.com/watch/1")
+        self.assertIn("https://example.com/canonical", urls)
+
+
 class ManualExtrasApplyTests(unittest.TestCase):
     def test_apply_adds_manual_performer_tag_studio_and_url(self):
         from unittest import mock

@@ -1037,6 +1037,27 @@
   }
 
   function BulkPage() {
+    const sceneIdFromHash = () => {
+      const match = String(window.location.hash || "")
+        .match(/(?:^#|&)scene=([^&]+)/);
+      if (!match) return null;
+      try {
+        return decodeURIComponent(match[1]);
+      } catch (_) {
+        return match[1];
+      }
+    };
+    const replaceSceneHash = (sceneId) => {
+      const nextHash = sceneId
+        ? `#scene=${encodeURIComponent(String(sceneId))}` : "";
+      if (window.location.hash === nextHash) return;
+      const base = window.location.pathname + window.location.search;
+      try {
+        window.history.replaceState(null, "", base + nextHash);
+      } catch (_) {
+        // A restricted iframe may not allow history updates.
+      }
+    };
     const [state, setState] = React.useState(null);
     const [error, setError] = React.useState("");
     const savedForm = React.useMemo(() => {
@@ -1166,13 +1187,14 @@
       && (job.status === "queued" || job.status === "applying"));
     const currentSceneIdRef = React.useRef(null);
     currentSceneIdRef.current = item ? String(item.id) : null;
-    const viewedIdRef = React.useRef(null);
+    const viewedIdRef = React.useRef(sceneIdFromHash());
     const goToIndex = (nextIndex) => {
       if (!visibleItems.length) return;
       const bounded = Math.max(0, Math.min(nextIndex, visibleItems.length - 1));
       const entry = visibleItems[bounded];
       viewedIdRef.current = entry ? String(entry.id) : null;
       setIndex(bounded);
+      replaceSceneHash(entry ? entry.id : null);
     };
     const isActionedItem = (entry) => Boolean(entry)
       && (entry.status === "applied" || applyJobs.some((job) =>
@@ -1209,6 +1231,21 @@
       setIndex(nextIndex);
       const entry = visibleItems[nextIndex];
       viewedIdRef.current = entry ? String(entry.id) : null;
+      replaceSceneHash(entry ? entry.id : null);
+    }, [visibleItemsKey]);
+
+    React.useEffect(() => {
+      const onHashChange = () => {
+        const sceneId = sceneIdFromHash();
+        if (!sceneId) return;
+        const pos = visibleItems.findIndex(
+          (entry) => String(entry.id) === String(sceneId));
+        if (pos < 0) return;
+        viewedIdRef.current = String(sceneId);
+        setIndex(pos);
+      };
+      window.addEventListener("hashchange", onHashChange);
+      return () => window.removeEventListener("hashchange", onHashChange);
     }, [visibleItemsKey]);
 
     React.useEffect(() => {
@@ -1228,6 +1265,7 @@
       setExtraUrlInput("");
       setStudioInput("");
       if (!item) return;
+      replaceSceneHash(item.id);
       let cancelled = false;
       runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
         if (cancelled) return;
@@ -1249,11 +1287,17 @@
       : preview && preview.source_url;
 
     const reloadReview = async (sceneId) => {
+      const isCurrent = () =>
+        String(currentSceneIdRef.current) === String(sceneId);
+      // A background dig can finish after the reviewer has moved on.  Its
+      // result is already saved in scan-state; only refresh the active UI
+      // when that scene is still the one being shown.
+      if (!isCurrent()) return;
       try {
         const data = await runOperation({
           mode: "review_get", scene_id: String(sceneId),
         });
-        if (!data) return;
+        if (!data || !isCurrent()) return;
         setCurrent(data);
         const stored = data.preview || {};
         const candidates = stored.candidates || [];
@@ -1354,8 +1398,12 @@
       if (!pendingDeepenActiveRef.current) return;
       pendingDeepenActiveRef.current = false;
       pendingDeepenRef.current = null;
-      reloadReview(sceneId);
+      // Keep the review data set current even when the user has moved to a
+      // different scene.  The active pane is only reloaded if it still shows
+      // the scene whose dig just finished.
+      const stillShowing = String(currentSceneIdRef.current) === String(sceneId);
       refresh();
+      if (stillShowing) reloadReview(sceneId);
     }, [applyJobs.map((job) => `${job.key}:${job.status}`).join(",")]);
 
     const hasReviewChanges = Boolean(markOrganized)
@@ -1536,6 +1584,7 @@
       if (pos >= 0) {
         viewedIdRef.current = String(sceneId);
         setIndex(pos);
+        replaceSceneHash(sceneId);
       }
     };
 
