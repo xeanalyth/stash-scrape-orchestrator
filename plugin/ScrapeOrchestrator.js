@@ -1073,6 +1073,14 @@
     const [deletePerformers, setDeletePerformers] = React.useState([]);
     const [deleteTags, setDeleteTags] = React.useState([]);
     const [deleteUrls, setDeleteUrls] = React.useState([]);
+    const [extraPerformers, setExtraPerformers] = React.useState([]);
+    const [extraTags, setExtraTags] = React.useState([]);
+    const [extraUrls, setExtraUrls] = React.useState([]);
+    const [manualStudio, setManualStudio] = React.useState("");
+    const [extraPerformerInput, setExtraPerformerInput] = React.useState("");
+    const [extraTagInput, setExtraTagInput] = React.useState("");
+    const [extraUrlInput, setExtraUrlInput] = React.useState("");
+    const [studioInput, setStudioInput] = React.useState("");
     const imageCache = React.useRef({});
     const pendingDeepenRef = React.useRef(null);
     const pendingDeepenActiveRef = React.useRef(false);
@@ -1206,6 +1214,14 @@
       setDeleteError("");
       setSearchTitle("");
       setSearchUrl("");
+      setExtraPerformers([]);
+      setExtraTags([]);
+      setExtraUrls([]);
+      setManualStudio("");
+      setExtraPerformerInput("");
+      setExtraTagInput("");
+      setExtraUrlInput("");
+      setStudioInput("");
       if (!item) return;
       let cancelled = false;
       runOperation({ mode: "review_get", scene_id: item.id }).then((data) => {
@@ -1387,6 +1403,16 @@
         setRows(fieldRows(preview.scene || {},
           (preview.candidates || [])[nextIndex] || {}));
       }
+    };
+
+    const addExtraValue = (value, setValue, list, setList) => {
+      const text = String(value || "").trim();
+      if (!text) return;
+      if (!list.some((item) =>
+        String(item).toLowerCase() === text.toLowerCase())) {
+        setList([...list, text]);
+      }
+      setValue("");
     };
 
     const start = async () => {
@@ -1589,6 +1615,14 @@
         fields.push("performers");
       }
       if (deleteUrls.length && !fields.includes("urls")) fields.push("urls");
+      if (extraPerformers.length && !fields.includes("performers")) {
+        fields.push("performers");
+      }
+      if (extraTags.length && !fields.includes("tags")) fields.push("tags");
+      if (extraUrls.length && !fields.includes("urls")) fields.push("urls");
+      if (manualStudio.trim() && !fields.includes("studio")) {
+        fields.push("studio");
+      }
       if (!fields.length && !markOrganized) {
         // Nothing to apply: move on (or back from the last entry).
         if (nextUnactionedIndex !== null) {
@@ -1635,6 +1669,10 @@
               delete_performers: deletePerformers
                 .map((person) => person.id).filter(Boolean),
               delete_urls: deleteUrls,
+              extra_performers: extraPerformers,
+              extra_tags: extraTags,
+              extra_urls: extraUrls,
+              manual_studio: manualStudio.trim(),
             },
           },
         });
@@ -2336,6 +2374,114 @@
                             style: { ...S.muted, marginTop: "12px" },
                           }, "No scraper result — use Dig deeper or a Deep search below, "
                             + "or clear the current metadata and scan again."),
+                          h("div", {
+                            style: {
+                              marginTop: "12px", padding: "10px",
+                              borderRadius: "8px",
+                              border: `1px solid ${COLORS.line}`,
+                              background: COLORS.panel,
+                            },
+                          },
+                            h("div", { style: { fontWeight: 600,
+                              marginBottom: "6px" } }, "Add missing details"),
+                            [
+                              { key: "performers", label: "Performers",
+                                value: extraPerformerInput,
+                                setValue: setExtraPerformerInput,
+                                list: extraPerformers,
+                                setList: setExtraPerformers,
+                                placeholder: "Add performer by name…" },
+                              { key: "tags", label: "Tags",
+                                value: extraTagInput,
+                                setValue: setExtraTagInput,
+                                list: extraTags,
+                                setList: setExtraTags,
+                                placeholder: "Add tag by name…" },
+                              { key: "urls", label: "URLs",
+                                value: extraUrlInput,
+                                setValue: setExtraUrlInput,
+                                list: extraUrls,
+                                setList: setExtraUrls,
+                                placeholder: "Add source URL…" },
+                            ].map((cfg) => h("div", {
+                              key: cfg.key,
+                              style: { display: "flex", gap: "6px",
+                                alignItems: "center", flexWrap: "wrap",
+                                marginTop: "6px" },
+                            },
+                              h("span", { style: { width: "74px",
+                                ...S.muted } }, cfg.label),
+                              h("input", {
+                                type: "text", value: cfg.value,
+                                placeholder: cfg.placeholder,
+                                onChange: (e) => cfg.setValue(e.target.value),
+                                onKeyDown: (e) => {
+                                  if (e.key === "Enter") {
+                                    addExtraValue(cfg.value, cfg.setValue,
+                                      cfg.list, cfg.setList);
+                                  }
+                                },
+                                style: {
+                                  padding: "6px 8px", borderRadius: "8px",
+                                  border: `1px solid ${COLORS.line}`,
+                                  background: COLORS.bg, color: COLORS.text,
+                                  font: "12px/1.2 system-ui, sans-serif",
+                                  minWidth: "220px", flex: "1 1 220px",
+                                },
+                              }),
+                              h("button", {
+                                type: "button", style: pageButton,
+                                onClick: () => addExtraValue(cfg.value,
+                                  cfg.setValue, cfg.list, cfg.setList),
+                              }, "Add"),
+                              cfg.list.map((entry) => h(Pill, {
+                                key: `${cfg.key}:${entry}`,
+                                label: entry, kind: "new",
+                                detail: "Manual addition; click to remove",
+                                onClick: () => cfg.setList(
+                                  cfg.list.filter((item) => item !== entry)),
+                              })))),
+                            h("div", { style: { display: "flex", gap: "6px",
+                              alignItems: "center", flexWrap: "wrap",
+                              marginTop: "6px" } },
+                              h("span", { style: { width: "74px",
+                                ...S.muted } }, "Studio"),
+                              h("input", {
+                                type: "text", value: studioInput,
+                                placeholder: "Set studio by name…",
+                                onChange: (e) => setStudioInput(e.target.value),
+                                onKeyDown: (e) => {
+                                  if (e.key === "Enter") {
+                                    const value = studioInput.trim();
+                                    if (value) {
+                                      setManualStudio(value);
+                                      setStudioInput("");
+                                    }
+                                  }
+                                },
+                                style: {
+                                  padding: "6px 8px", borderRadius: "8px",
+                                  border: `1px solid ${COLORS.line}`,
+                                  background: COLORS.bg, color: COLORS.text,
+                                  font: "12px/1.2 system-ui, sans-serif",
+                                  minWidth: "220px", flex: "1 1 220px",
+                                },
+                              }),
+                              h("button", {
+                                type: "button", style: pageButton,
+                                onClick: () => {
+                                  const value = studioInput.trim();
+                                  if (value) {
+                                    setManualStudio(value);
+                                    setStudioInput("");
+                                  }
+                                },
+                              }, "Set"),
+                              manualStudio && h(Pill, {
+                                label: manualStudio, kind: "new",
+                                detail: "Manual studio; click to remove",
+                                onClick: () => setManualStudio(""),
+                              }))),
                           h("div", {
                             style: { display: "flex", gap: "8px",
                               flexWrap: "wrap", alignItems: "center",

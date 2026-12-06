@@ -2069,6 +2069,31 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     }
     add_tags = bool(args.get("add_tags", True))
     add_performers = bool(args.get("add_performers", True))
+    extra_performers = [
+        " ".join(str(value).split())
+        for value in args.get("extra_performers") or []
+        if str(value).strip()
+    ]
+    extra_tags = [
+        " ".join(str(value).split())
+        for value in args.get("extra_tags") or []
+        if str(value).strip()
+    ]
+    extra_urls = [
+        str(value).strip()
+        for value in args.get("extra_urls") or []
+        if re.match(r"^https?://", str(value).strip(), re.I)
+    ]
+    manual_studio = " ".join(
+        str(args.get("manual_studio") or "").split())
+    if extra_performers:
+        fields.add("performers")
+    if extra_tags:
+        fields.add("tags")
+    if extra_urls:
+        fields.add("urls")
+    if manual_studio:
+        fields.add("studio")
     organized_only = bool(args.get("organized")) and not fields
     log(
         "apply request "
@@ -2079,6 +2104,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         f"delete_performers={sorted(delete_performer_ids)} "
         f"excluded_tags={sorted(excluded_tags)} "
         f"excluded_performers={sorted(excluded_performers)} "
+        f"extra_performers={extra_performers} extra_tags={extra_tags} "
+        f"extra_urls={extra_urls} manual_studio={manual_studio!r} "
         f"exclude_studio={exclude_studio} organized={bool(args.get('organized'))}"
     )
     if not scene_id or (not scraper_id and not organized_only):
@@ -2179,13 +2206,14 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     apply_scalar("details", scene.get("details"))
     apply_scalar("date", scene.get("date"))
 
-    if "urls" in fields and (scene.get("urls") or delete_urls):
+    if "urls" in fields and (
+            scene.get("urls") or delete_urls or extra_urls):
         before = existing_ids()["urls"]
         if filename_only:
             before = []
         elif url_only:
             # The deep-search URL was already added to the scene.  Keep the
-            # scene's URLs as they are and add nothing from the scraper.
+            # scene's URLs as they are and add nothing else from the scraper.
             before = list(before)
         elif ignore_existing_urls:
             # Keep local/Jellyfin links, drop old external links that did not
@@ -2193,6 +2221,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             before = [value for value in before if core.is_local_url(value)]
         proposed_urls = (
             [str(url)] if url_only and url else (scene.get("urls") or []))
+        proposed_urls = merge_values(proposed_urls, extra_urls)
         after = merge_values(before, proposed_urls)
         if delete_urls:
             after = [value for value in after if value not in delete_urls]
@@ -2223,7 +2252,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             log(f"apply scene={scene_id} studio: skipped (excluded by reviewer)")
         else:
             studio = scene.get("studio") or {}
-            studio_name = str(studio.get("name") or "").strip()
+            studio_name = manual_studio or str(studio.get("name") or "").strip()
             studio_name = studio_aliases.get(
                 studio_name.casefold(), studio_name)
             if studio_name and studio_name.casefold() in banned_studios:
@@ -2274,6 +2303,24 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                     performer_add_names[identifier] = name
                     log(f"apply scene={scene_id} performer: add {name!r} "
                         f"id={identifier}")
+        for name in extra_performers:
+            if core.name_key(name) in excluded_performers:
+                continue
+            if core.name_key(name) in {
+                    core.name_key(value) for value in performer_names}:
+                continue
+            performer_names.append(name)
+            identifier = core.resolve_entity(
+                base_url, "Performer", name, None, timeout)
+            if identifier and identifier not in performer_ids:
+                performer_ids.append(identifier)
+                if identifier in existing_performer_ids:
+                    log(f"apply scene={scene_id} performer: keeping manual "
+                        f"{name!r} id={identifier} (already on scene)")
+                else:
+                    performer_add_names[identifier] = name
+                    log(f"apply scene={scene_id} performer: add manual "
+                        f"{name!r} id={identifier}")
 
     if "tags" in fields:
         name_keys = {core.normalize_name(name) for name in performer_names}
@@ -2323,6 +2370,21 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                     tag_add_names[identifier] = name
                     log(f"apply scene={scene_id} tag: add {name!r} "
                         f"id={identifier}")
+        for raw_name in extra_tags:
+            name = " ".join(str(raw_name).replace("-", " ").split())
+            if not name or core.name_key(name) in excluded_tags:
+                continue
+            identifier = core.resolve_entity(
+                base_url, "Tag", name, None, timeout)
+            if identifier and identifier not in tag_ids:
+                tag_ids.append(identifier)
+                if identifier in existing_tag_ids:
+                    log(f"apply scene={scene_id} tag: keeping manual "
+                        f"{name!r} id={identifier} (already on scene)")
+                else:
+                    tag_add_names[identifier] = name
+                    log(f"apply scene={scene_id} tag: add manual "
+                        f"{name!r} id={identifier}")
         if tag_ids or delete_tag_ids:
             # sceneUpdate replaces the whole tag list, so merge with the
             # scene's existing tags instead of dropping them.

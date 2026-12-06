@@ -231,6 +231,60 @@ class UrlDeepSearchHistoryTests(unittest.TestCase):
         self.assertEqual(entry["scrapers"][0]["scraper"], "new")
 
 
+class ManualExtrasApplyTests(unittest.TestCase):
+    def test_apply_adds_manual_performer_tag_studio_and_url(self):
+        from unittest import mock
+        captured = {}
+
+        def fake_graphql(base_url, query, variables=None, timeout=60):
+            captured["input"] = (variables or {}).get("input") or {}
+            return {"data": {"sceneUpdate": {"id": "42"}}}
+
+        def fake_resolve(base_url, entity, name, url, timeout):
+            return {
+                ("Performer", "Jane Doe"): "p1",
+                ("Tag", "Big Tits"): "t1",
+                ("Studio", "Example Studio"): "s1",
+            }.get((entity, name))
+
+        existing = {
+            "before": {"title": "", "code": "", "details": "", "date": None,
+                       "organized": False, "urls": [],
+                       "studio_id": None, "performer_ids": [], "tag_ids": []},
+            "urls": [], "studio_id": "", "studio_name": "",
+            "performer_ids": [], "performer_names": {},
+            "tag_ids": [], "tag_names": {},
+        }
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "canonical_scraper",
+                                  return_value=("test", "https://example.com/v")), \
+                mock.patch.object(plugin.core, "scrape_scene_results",
+                                  return_value=([{"title": "Result"}], "", 0)), \
+                mock.patch.object(plugin, "scene_existing",
+                                  return_value=existing), \
+                mock.patch.object(plugin.core, "resolve_entity",
+                                  side_effect=fake_resolve), \
+                mock.patch.object(plugin.core, "graphql",
+                                  side_effect=fake_graphql), \
+                mock.patch.object(plugin, "append_apply_history"):
+            plugin.apply_selected({}, {
+                "scene_id": "42",
+                "scraper": "test",
+                "title": "x",
+                "url": "https://example.com/v",
+                "extra_performers": ["Jane Doe"],
+                "extra_tags": ["Big Tits"],
+                "extra_urls": ["https://example.com/v"],
+                "manual_studio": "Example Studio",
+            })
+
+        update = captured["input"]
+        self.assertEqual(update["performer_ids"], ["p1"])
+        self.assertEqual(update["tag_ids"], ["t1"])
+        self.assertEqual(update["studio_id"], "s1")
+        self.assertIn("https://example.com/v", update["urls"])
+
+
 class ClearCurrentTests(unittest.TestCase):
     def test_clear_keeps_local_urls_and_hashes(self):
         from unittest import mock
