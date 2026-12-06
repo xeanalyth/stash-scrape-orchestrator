@@ -386,6 +386,7 @@
     const [open, setOpen] = React.useState(false);
     const [loading, setLoading] = React.useState(false);
     const [applying, setApplying] = React.useState(false);
+    const [clearing, setClearing] = React.useState(false);
     const [markOrganized, setMarkOrganized] = React.useState(false);
     const [error, setError] = React.useState("");
     const [preview, setPreview] = React.useState(null);
@@ -468,8 +469,35 @@
       }
     };
 
+    const clearCurrent = async () => {
+      if (!window.confirm(
+        "Clear all metadata from this scene?\n\n"
+        + "Title, code, details, director, date, studio, performers, tags, "
+        + "movies, groups, galleries, cover, rating, Stash IDs and external "
+        + "URLs are removed.\n\n"
+        + "Jellyfin links, oshash/phash fingerprints and generated previews "
+        + "are kept.")) {
+        return;
+      }
+      setClearing(true);
+      setError("");
+      try {
+        const data = await runOperation({
+          mode: "clear_current", scene_id: sceneId,
+        });
+        if (data && data.scene) {
+          setPreview((prev) => (prev ? { ...prev, scene: data.scene } : prev));
+          setRows(fieldRows(data.scene, candidate || {}));
+        }
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      } finally {
+        setClearing(false);
+      }
+    };
+
     const close = () => {
-      if (applying) return;
+      if (applying || clearing) return;
       setOpen(false);
       setError("");
     };
@@ -531,9 +559,14 @@
                         }),
                         "Mark scene organized after apply"),
                       h("div", { style: { display: "flex", gap: "8px" } },
+                        h("button", {
+                          type: "button", style: S.button,
+                          disabled: applying || clearing,
+                          onClick: clearCurrent,
+                        }, clearing ? "Clearing…" : "Clear current data"),
                         h("button", { type: "button", style: S.button, onClick: close }, "Cancel"),
                         h("button", {
-                          type: "button", style: applying ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" } : S.primary, disabled: applying,
+                          type: "button", style: applying || clearing ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" } : S.primary, disabled: applying || clearing,
                           onClick: apply,
                         }, applying ? "Applying" : "Apply selected"),
                       ),
@@ -566,6 +599,7 @@
     const [selected, setSelected] = React.useState(0);
     const [rows, setRows] = React.useState([]);
     const [applying, setApplying] = React.useState(false);
+    const [clearing, setClearing] = React.useState(false);
     const [markOrganized, setMarkOrganized] = React.useState(false);
     const [candidateImage, setCandidateImage] = React.useState("");
     const imageCache = React.useRef({});
@@ -769,6 +803,37 @@
       }
     };
 
+    const clearCurrent = async () => {
+      if (!item) return;
+      if (!window.confirm(
+        "Clear all metadata from this scene?\n\n"
+        + "Title, code, details, director, date, studio, performers, tags, "
+        + "movies, groups, galleries, cover, rating, Stash IDs and external "
+        + "URLs are removed.\n\n"
+        + "Jellyfin links, oshash/phash fingerprints and generated previews "
+        + "are kept.")) {
+        return;
+      }
+      setClearing(true);
+      setError("");
+      try {
+        const data = await runOperation({
+          mode: "clear_current", scene_id: String(item.id),
+        });
+        if (data && data.scene) {
+          setCurrent((prev) => (prev ? {
+            ...prev,
+            preview: { ...(prev.preview || {}), scene: data.scene },
+          } : prev));
+          setRows(fieldRows(data.scene, candidate || {}));
+        }
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      } finally {
+        setClearing(false);
+      }
+    };
+
     const counts = (state && state.counts) || {};
     const progress = state && state.total
       ? Math.min(1, (state.scanned || 0) / state.total) : 0;
@@ -887,13 +952,18 @@
                         }),
                         "Mark scene organized after apply"),
                       h("div", { style: { display: "flex", gap: "8px" } },
+                        h("button", {
+                          type: "button", style: S.button,
+                          disabled: applying || clearing,
+                          onClick: clearCurrent,
+                        }, clearing ? "Clearing…" : "Clear current data"),
                         h("button", { type: "button", style: S.button,
                           onClick: () => mark("ignored") }, "Ignore"),
                         h("button", {
-                          type: "button", style: applying
+                          type: "button", style: applying || clearing
                             ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" }
                             : nothingToChange ? S.button : S.primary,
-                          disabled: applying,
+                          disabled: applying || clearing,
                           onClick: apply,
                         }, applying ? "Applying" : nothingToChange ? "Next" : "Apply selected & next")),
                     ),
