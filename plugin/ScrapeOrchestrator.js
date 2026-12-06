@@ -1955,11 +1955,8 @@
                             }, "Open in Stash")),
                           h("div", { style: { ...S.muted, marginTop: "8px" } },
                             current.preview
-                              ? "No scraper result stored for this scene."
+                              ? "No scraper result for this scene."
                               : "No stored preview for this scene — run the scan again to retry."),
-                          h("div", { style: { marginTop: "10px" } },
-                            h("button", { type: "button", style: pageButton,
-                              onClick: ignoreItem }, "Ignore")),
                         ),
                         h("div", { style: { marginTop: "12px" } },
                           h("button", {
@@ -1970,7 +1967,7 @@
                           }, "Delete scene")),
                       ),
                       h("div", null,
-                        candidate && h("div", null,
+                        h("div", null,
                           preview.filename_only && h("div", {
                             style: { ...S.muted, marginBottom: "8px" },
                           }, "Filename-only scan — existing metadata is ignored and will be replaced on apply."),
@@ -1978,7 +1975,7 @@
                           h("div", { style: fieldRow },
                             h("span"), h("span", { style: { fontWeight: 600 } }, "Field"),
                             h("span", { style: S.muted }, "Current"), h("span", null, "Proposed")),
-                          h("div", { style: fieldRow },
+                          candidate && h("div", { style: fieldRow },
                             h("input", {
                               type: "checkbox",
                               checked: coverChoice === "scraper",
@@ -2058,6 +2055,10 @@
                           nothingToChange && h("div", {
                             style: { ...S.muted, marginTop: "12px" },
                           }, "Nothing to review — everything already matches."),
+                          !candidate && h("div", {
+                            style: { ...S.muted, marginTop: "12px" },
+                          }, "No scraper result — use Dig deeper or a Deep search below, "
+                            + "or clear the current metadata and scan again."),
                           h("div", {
                             style: { display: "flex", gap: "8px",
                               flexWrap: "wrap", alignItems: "center",
@@ -2127,9 +2128,11 @@
                                 : "Dig deeper"),
                               h("button", { type: "button", style:
                                 currentJob || currentDeepenJob || itemApplied
-                                  || nothingToChange ? S.button : S.primary,
+                                  || nothingToChange || !candidate
+                                  ? S.button : S.primary,
                                 disabled: Boolean(currentJob)
-                                  || Boolean(currentDeepenJob) || itemApplied,
+                                  || Boolean(currentDeepenJob) || itemApplied
+                                  || !candidate,
                                 onClick: apply },
                                 currentJob
                                   ? (currentJob.status === "applying"
@@ -2140,6 +2143,7 @@
                                   : itemApplied ? "Already Applied"
                                   : nothingToChange
                                     ? (isLastItem ? "Previous" : "Next")
+                                  : !candidate ? "No result"
                                   : isLastItem
                                     ? "Apply & Previous"
                                     : "Apply selected & next"))))))
