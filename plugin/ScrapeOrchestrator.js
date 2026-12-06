@@ -1027,6 +1027,7 @@
     const [deleting, setDeleting] = React.useState(false);
     const [deleteError, setDeleteError] = React.useState("");
     const [clearing, setClearing] = React.useState(false);
+    const [copiedFilename, setCopiedFilename] = React.useState(false);
     const [searchTitle, setSearchTitle] = React.useState("");
     const [searchUrl, setSearchUrl] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
@@ -1531,6 +1532,28 @@
       }
     };
 
+    const copyFilename = async (value) => {
+      if (!value) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(value);
+        } else {
+          const area = document.createElement("textarea");
+          area.value = value;
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand("copy");
+          area.remove();
+        }
+        setCopiedFilename(true);
+        window.setTimeout(() => setCopiedFilename(false), 1500);
+      } catch (_) {
+        // Clipboard permissions can be denied; leave the heading unchanged.
+      }
+    };
+
     const queueDeepen = async (query, url) => {
       if (!item || !current) return;
       const existing = applyJobs.find((job) =>
@@ -1923,11 +1946,31 @@
             gap: "10px", flexWrap: "wrap", marginBottom: "10px",
           },
         },
-          h("div", { style: { fontWeight: 700 } },
+          h("div", { style: { fontWeight: 700, display: "flex",
+            alignItems: "center", gap: "8px", minWidth: 0 } },
             item
-              ? `Review Results: `
-                + (item.file || item.title || `scene ${item.id}`)
-              : "Review Results"),
+              ? h("span", {
+                  role: "button",
+                  tabIndex: 0,
+                  title: "Copy filename to clipboard",
+                  onClick: () => copyFilename(
+                    item.file || item.title || `scene ${item.id}`),
+                  onKeyDown: (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      copyFilename(
+                        item.file || item.title || `scene ${item.id}`);
+                    }
+                  },
+                  style: {
+                    cursor: "pointer", overflowWrap: "anywhere",
+                    textDecoration: "underline dotted", textUnderlineOffset: "3px",
+                  },
+                }, item.file || item.title || `scene ${item.id}`)
+              : "Review Results",
+            copiedFilename && h("span", {
+              style: { ...S.muted, fontSize: "11px", fontWeight: 400 },
+            }, "Copied")),
           item && h("div", {
             style: { display: "flex", gap: "6px", alignItems: "center" },
           },
