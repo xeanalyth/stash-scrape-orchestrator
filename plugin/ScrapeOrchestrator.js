@@ -358,12 +358,21 @@
   }
 
   function DuckSearchButton({ query }) {
-    const text = String(query || "").trim();
-    if (!text) return null;
+    const raw = String(query || "").trim();
+    if (!raw) return null;
+    // Filenames are usually Studio_Title_Scene_720p.mp4.  Drop the media
+    // extension, split on underscores and quote each part so DuckDuckGo
+    // treats them as distinct phrases.
+    const withoutExtension = raw.replace(
+      /\.(?:mp4|mkv|avi|mov|wmv|m4v|webm|ts|flv|mpe?g)$/i, "");
+    const parts = withoutExtension.split("_")
+      .map((part) => part.trim()).filter(Boolean);
+    const text = (parts.length ? parts : [withoutExtension])
+      .map((part) => `"${part.replace(/"/g, "")}"`).join(" ");
     const href = `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
     return h("button", {
       type: "button",
-      title: `Search DuckDuckGo for "${text}"`,
+      title: `Search DuckDuckGo for ${text}`,
       onClick: () => window.open(href, "_blank", "noopener,noreferrer"),
       style: {
         ...S.button,
