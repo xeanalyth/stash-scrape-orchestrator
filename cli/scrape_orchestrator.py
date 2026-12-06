@@ -959,6 +959,16 @@ def find_one(base_url: str, entity: str, name: str,
     if len(exact) == 1:
         return next(iter(exact.values()))
     if len(exact) > 1:
+        # Normalised duplicates ("Big Tits" and "big-tits") are ambiguous, but
+        # the canonically-spelled one is the intended target.
+        exact_spelling = {
+            identifier: item
+            for identifier, item in exact.items()
+            if str(item.get("name") or "").strip().casefold()
+            == name.strip().casefold()
+        }
+        if len(exact_spelling) == 1:
+            return next(iter(exact_spelling.values()))
         return None
     if len(alias_text) == 1:
         return next(iter(alias_text.values()))
@@ -1000,6 +1010,14 @@ def find_by_normalized_name(base_url: str, entity: str, name: str,
         values.extend(item.get(alias_field) or [])
         if any(name_key(value) == wanted for value in values if value):
             matches.append(item)
+    if len(matches) > 1:
+        exact_spelling = [
+            item for item in matches
+            if str(item.get("name") or "").strip().casefold()
+            == name.strip().casefold()
+        ]
+        if len(exact_spelling) == 1:
+            return exact_spelling[0]
     return matches[0] if len(matches) == 1 else None
 
 

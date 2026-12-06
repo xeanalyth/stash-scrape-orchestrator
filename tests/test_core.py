@@ -99,6 +99,22 @@ class UrlOnlyTierTests(unittest.TestCase):
 
 
 class ResolveEntityTests(unittest.TestCase):
+    def test_ambiguous_normalized_names_prefer_exact_spelling(self):
+        from unittest import mock
+        items = [
+            {"id": "1468", "name": "Big Tits", "aliases": []},
+            {"id": "10738", "name": "big-tits", "aliases": []},
+        ]
+        response = {"data": {"findTags": {"tags": items}}}
+        with mock.patch.object(core, "graphql", return_value=response):
+            self.assertEqual(
+                core.find_one("http://stash", "Tag", "Big Tits", 10)["id"],
+                "1468")
+            self.assertEqual(
+                core.find_by_normalized_name(
+                    "http://stash", "Tag", "Big Tits", 10)["id"],
+                "1468")
+
     def test_tag_create_race_falls_back_to_normalized_lookup(self):
         from unittest import mock
         with mock.patch.object(core, "find_one", return_value=None), \

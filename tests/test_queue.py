@@ -82,6 +82,43 @@ class UrlDeepenTests(unittest.TestCase):
         self.assertFalse(result["preview"]["filename_only"])
 
 
+class UrlPreviewTests(unittest.TestCase):
+    def test_pasted_url_survives_ignore_existing_urls(self):
+        from unittest import mock
+        captured = {}
+        scrapers = [plugin.core.Scraper(
+            "pornhub", "Pornhub", ["pornhub.com"], ["URL"])]
+
+        def fake_tiers(filename, url, scrapers_, config, urls=None,
+                       url_only=False):
+            captured.update({"url": url, "urls": urls, "url_only": url_only})
+            return []
+
+        current = {
+            "id": "42", "title": "old", "urls": ["https://old.example/x"],
+            "files": [{"path": "/media/Old Title.mp4"}],
+        }
+        with mock.patch.object(plugin.core, "load_config", return_value={
+                "orchestrator": {}}), \
+                mock.patch.object(plugin.core, "list_scrapers",
+                                  return_value=scrapers), \
+                mock.patch.object(plugin.core, "build_tiers",
+                                  side_effect=fake_tiers):
+            plugin.preview_scene("http://stash", current, {}, {
+                "search_url": "https://www.pornhub.com/view_video.php?viewkey=1",
+                "url_only": True,
+                "ignore_existing_urls": True,
+                "deepen": True,
+                "prefer_filename": True,
+            })
+
+        self.assertEqual(
+            captured["url"], "https://www.pornhub.com/view_video.php?viewkey=1")
+        self.assertEqual(
+            captured["urls"], ["https://www.pornhub.com/view_video.php?viewkey=1"])
+        self.assertTrue(captured["url_only"])
+
+
 class ClearCurrentTests(unittest.TestCase):
     def test_clear_keeps_local_urls_and_hashes(self):
         from unittest import mock

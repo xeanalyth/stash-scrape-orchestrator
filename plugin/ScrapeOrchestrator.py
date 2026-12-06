@@ -465,10 +465,6 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         ignore_existing_urls = True
     search_url = str(args.get("search_url") or "").strip()
     url_only = bool(args.get("url_only"))
-    if search_url and re.match(r"^https?://", search_url, re.I):
-        url = search_url
-        urls = [search_url]
-        ignore_existing_urls = True
     ignore_existing_urls = bool(args.get("ignore_existing_urls")) or filename_only
     all_urls = current.get("urls") or []
     if ignore_existing_urls:
@@ -481,6 +477,13 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         public_urls = [value for value in urls if not core.is_local_url(value)]
         # Never use a Jellyfin/local URL as the scrape source.
         url = str(public_urls[0]) if public_urls else None
+    if search_url and re.match(r"^https?://", search_url, re.I):
+        # A user-supplied source URL is authoritative and must survive the
+        # ignore-existing-URLs reset above.
+        url = search_url
+        urls = [search_url]
+        ignore_existing_urls = True
+        url_only = True
     if not title and not url:
         raise core.OrchestratorError("scene has no title or URL to scrape from")
 
@@ -673,12 +676,14 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             deep_args["search_title"] = search_title
         if search_url:
             deep_args["search_url"] = search_url
-            # A pasted URL is authoritative: record it on the scene and run
-            # only the scraper that understands that URL, with no title text.
-            deep_args["url_only"] = True
-            deep_args["prefer_filename"] = True
-            add_scene_url(base_url, scene_id, search_url, timeout)
-            current = get_scene(base_url, scene_id, timeout)
+            if re.match(r"^https?://", search_url, re.I):
+                # A pasted URL is authoritative: record it on the scene and
+                # run only the scraper that understands that URL, with no
+                # title text.
+                deep_args["url_only"] = True
+                deep_args["prefer_filename"] = True
+                add_scene_url(base_url, scene_id, search_url, timeout)
+                current = get_scene(base_url, scene_id, timeout)
         deep_args["skip_scrapers"] = []
         deep_args["ignore_existing_urls"] = True
         deep_args["prefer_filename"] = bool(search_url)
