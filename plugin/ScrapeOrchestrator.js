@@ -191,12 +191,17 @@
     };
     const addMeta = (key, label, currentValue, proposedValue, checked) => {
       if (isEmptyValue(currentValue) && isEmptyValue(proposedValue)) return;
+      // A scraper that returns no tags/performers may still mean the old ones
+      // should be replaced.  Tick those rows automatically so the reviewer
+      // sees that applying will clear the existing list.
+      const replaceEmpty = (key === "tags" || key === "performers")
+        && !isEmptyValue(currentValue) && isEmptyValue(proposedValue);
       rows.push({
         key, label, kind: "meta",
         current: formatValue(key, currentValue),
         proposed: formatValue(key, proposedValue),
-        checked: Boolean(checked) && !(
-          isEmptyValue(proposedValue) && !isEmptyValue(currentValue)),
+        checked: replaceEmpty || (Boolean(checked) && !(
+          isEmptyValue(proposedValue) && !isEmptyValue(currentValue))),
       });
     };
     const studioChanged = (() => {
@@ -1405,6 +1410,17 @@
       }
     };
 
+    const proposedTagList = candidate
+      ? (candidate.tag_matches || candidate.tags || []) : [];
+    const proposedPerformerList = candidate
+      ? (candidate.performers || []) : [];
+    const clearTags = Boolean(
+      (rows.find((row) => row.key === "tags") || {}).checked)
+      && proposedTagList.length === 0 && extraTags.length === 0;
+    const clearPerformers = Boolean(
+      (rows.find((row) => row.key === "performers") || {}).checked)
+      && proposedPerformerList.length === 0 && extraPerformers.length === 0;
+
     const addExtraValue = (value, setValue, list, setList) => {
       const text = String(value || "").trim();
       if (!text) return;
@@ -1673,6 +1689,8 @@
               extra_tags: extraTags,
               extra_urls: extraUrls,
               manual_studio: manualStudio.trim(),
+              clear_tags: clearTags,
+              clear_performers: clearPerformers,
             },
           },
         });

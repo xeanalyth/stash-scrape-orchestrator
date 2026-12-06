@@ -2086,6 +2086,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     ]
     manual_studio = " ".join(
         str(args.get("manual_studio") or "").split())
+    clear_tags = bool(args.get("clear_tags"))
+    clear_performers = bool(args.get("clear_performers"))
     if extra_performers:
         fields.add("performers")
     if extra_tags:
@@ -2385,12 +2387,13 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                     tag_add_names[identifier] = name
                     log(f"apply scene={scene_id} tag: add manual "
                         f"{name!r} id={identifier}")
-        if tag_ids or delete_tag_ids:
+        if tag_ids or delete_tag_ids or clear_tags:
             # sceneUpdate replaces the whole tag list, so merge with the
             # scene's existing tags instead of dropping them.
             existing = existing_ids()
             merged_tag_ids = merge_values(
-                [] if filename_only else existing["tag_ids"], tag_ids)
+                [] if (filename_only or clear_tags) else existing["tag_ids"],
+                tag_ids)
             if delete_tag_ids:
                 merged_tag_ids = [
                     tag_id for tag_id in merged_tag_ids
@@ -2418,10 +2421,11 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                 f"removed={changes['tags_removed']}"
             )
 
-    if performer_ids or delete_performer_ids:
+    if performer_ids or delete_performer_ids or clear_performers:
         existing = existing_ids()
         merged_performer_ids = merge_values(
-            [] if filename_only else existing["performer_ids"], performer_ids)
+            [] if (filename_only or clear_performers)
+            else existing["performer_ids"], performer_ids)
         if delete_performer_ids:
             merged_performer_ids = [
                 performer_id for performer_id in merged_performer_ids

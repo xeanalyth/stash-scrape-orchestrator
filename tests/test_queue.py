@@ -285,6 +285,45 @@ class ManualExtrasApplyTests(unittest.TestCase):
         self.assertIn("https://example.com/v", update["urls"])
 
 
+class ClearEntityRowsTests(unittest.TestCase):
+    def test_checked_empty_rows_clear_old_performers_and_tags(self):
+        from unittest import mock
+        captured = {}
+
+        def fake_graphql(base_url, query, variables=None, timeout=60):
+            captured["input"] = (variables or {}).get("input") or {}
+            return {"data": {"sceneUpdate": {"id": "42"}}}
+
+        existing = {
+            "before": {"title": "", "code": "", "details": "", "date": None,
+                       "organized": False, "urls": [], "studio_id": None,
+                       "performer_ids": ["oldp"], "tag_ids": ["oldt"]},
+            "urls": [], "studio_id": "", "studio_name": "",
+            "performer_ids": ["oldp"], "performer_names": {"oldp": "Old Performer"},
+            "tag_ids": ["oldt"], "tag_names": {"oldt": "Old Tag"},
+        }
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "canonical_scraper",
+                                  return_value=("test", "https://example.com/v")), \
+                mock.patch.object(plugin.core, "scrape_scene_results",
+                                  return_value=([{"title": "Result"}], "", 0)), \
+                mock.patch.object(plugin, "scene_existing",
+                                  return_value=existing), \
+                mock.patch.object(plugin.core, "graphql",
+                                  side_effect=fake_graphql), \
+                mock.patch.object(plugin, "append_apply_history"):
+            plugin.apply_selected({}, {
+                "scene_id": "42", "scraper": "test", "title": "x",
+                "url": "https://example.com/v",
+                "fields": ["performers", "tags"],
+                "clear_tags": True, "clear_performers": True,
+            })
+
+        update = captured["input"]
+        self.assertEqual(update["performer_ids"], [])
+        self.assertEqual(update["tag_ids"], [])
+
+
 class ClearCurrentTests(unittest.TestCase):
     def test_clear_keeps_local_urls_and_hashes(self):
         from unittest import mock
