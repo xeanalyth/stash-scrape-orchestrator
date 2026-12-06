@@ -80,6 +80,24 @@ class ChooseSceneTests(unittest.TestCase):
             core.choose_scene(scenes, 99), scenes[0])
 
 
+class UrlOnlyTierTests(unittest.TestCase):
+    def test_url_only_runs_only_matching_scrapers(self):
+        scrapers = [
+            core.Scraper("pornhub", "Pornhub", ["pornhub.com"], ["URL"]),
+            core.Scraper("xvideos", "XVideos", ["xvideos.com"], ["URL"]),
+        ]
+        config = {"priority": {
+            "primary": ["pornhub"], "secondary": ["xvideos"]}}
+        tiers = core.build_tiers(
+            "some file.mp4", "https://www.pornhub.com/view_video.php?viewkey=1",
+            scrapers, config, urls=[], url_only=True)
+        self.assertEqual([name for name, _ in tiers], ["source"])
+        self.assertEqual(
+            [candidate.scraper.id for candidate in tiers[0][1]], ["pornhub"])
+        self.assertNotIn("primary", [name for name, _ in tiers])
+        self.assertNotIn("fallback", [name for name, _ in tiers])
+
+
 class ResolveEntityTests(unittest.TestCase):
     def test_tag_create_race_falls_back_to_normalized_lookup(self):
         from unittest import mock

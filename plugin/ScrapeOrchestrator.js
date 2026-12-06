@@ -456,6 +456,7 @@
           url: candidate.source_url || preview.source_url,
           result_index: candidate.result_index || 0,
           result_url: candidate.result_url || "",
+          url_only: Boolean(preview && preview.url_only),
           fields,
           organized: markOrganized,
         });
@@ -651,6 +652,7 @@
           url: candidate.source_url || preview.source_url,
           result_index: candidate.result_index || 0,
           result_url: candidate.result_url || "",
+          url_only: Boolean(preview && preview.url_only),
         }).then((data) => {
           if (cancelled) return;
           const src = data && data.image;
@@ -755,6 +757,7 @@
           url: candidate.source_url || preview.source_url,
           result_index: candidate.result_index || 0,
           result_url: candidate.result_url || "",
+          url_only: Boolean(preview && preview.url_only),
           fields,
           organized: markOrganized,
         });
@@ -1144,6 +1147,7 @@
         url: candidate.source_url || preview.source_url,
         result_index: candidate.result_index || 0,
         result_url: candidate.result_url || "",
+        url_only: Boolean(preview && preview.url_only),
       }).then((data) => {
         if (cancelled) return;
         const src = data && data.image;
@@ -1393,6 +1397,7 @@
               url: targetCandidate.source_url || targetPreview.source_url,
               result_index: targetCandidate.result_index || 0,
               result_url: targetCandidate.result_url || "",
+              url_only: Boolean(targetPreview && targetPreview.url_only),
               fields,
               organized: markOrganized,
               excluded_performers: excludedPerformers,

@@ -464,6 +464,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
             title = core.title_from_path(filename)
         ignore_existing_urls = True
     search_url = str(args.get("search_url") or "").strip()
+    url_only = bool(args.get("url_only"))
     if search_url and re.match(r"^https?://", search_url, re.I):
         url = search_url
         urls = [search_url]
@@ -489,7 +490,8 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         _CONFIG_WARNED = True
         for warning in core.config_warnings(config, scrapers):
             log(f"config warning: {warning}")
-    tiers = core.build_tiers(filename, url, scrapers, config, urls=urls)
+    tiers = core.build_tiers(filename, url, scrapers, config, urls=urls,
+                             url_only=url_only)
     skip_scrapers = {
         str(value) for value in args.get("skip_scrapers") or [] if value
     }
@@ -510,7 +512,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
             f"scrapers={len(candidates)} deepen={deepen}")
         scored = core.run_tier(
             base_url, tier_name, candidates, title, url, timeout, concurrency,
-            max_results=max_results)
+            max_results=max_results, url_only=url_only)
         all_scored.extend(scored)
         if scored:
             tier_best = scored[0]
@@ -584,6 +586,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "prefer_filename": bool(args.get("prefer_filename")),
         "search_title": search_title,
         "search_url": search_url,
+        "url_only": url_only,
         "filename_only": filename_only,
         "filename_only_min_score": 0.10 if filename_only else None,
     }
@@ -599,6 +602,32 @@ def preview(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         "timeout_seconds", 45))
     current = get_scene(base_url, scene_id, timeout)
     return preview_scene(base_url, current, config, args)
+
+
+def add_scene_url(base_url: str, scene_id: str, url: str,
+                  timeout: float) -> Dict[str, Any]:
+    """Make a user-supplied source URL the scene's external URL."""
+    existing = scene_existing(base_url, scene_id, timeout)["urls"]
+    # Keep Jellyfin/local links; replace other external URLs with this one.
+    keep = [value for value in existing if core.is_local_url(value)]
+    merged = merge_values(keep, [url])
+    if merged == existing:
+        return {"added": [], "urls": existing}
+    mutation = """
+      mutation($input: SceneUpdateInput!) {
+        sceneUpdate(input: $input) { id }
+      }
+    """
+    result = core.graphql(
+        base_url, mutation, {"input": {"id": scene_id, "urls": merged}},
+        timeout=timeout)
+    if result.get("errors"):
+        raise core.OrchestratorError(
+            "could not add source URL: " + json.dumps(result["errors"]))
+    added = [value for value in merged if value not in existing]
+    removed = [value for value in existing if value not in merged]
+    log(f"deep URL scene={scene_id} added={added} removed={removed}")
+    return {"added": added, "removed": removed, "urls": merged}
 
 
 def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -644,9 +673,15 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             deep_args["search_title"] = search_title
         if search_url:
             deep_args["search_url"] = search_url
+            # A pasted URL is authoritative: record it on the scene and run
+            # only the scraper that understands that URL, with no title text.
+            deep_args["url_only"] = True
+            deep_args["prefer_filename"] = True
+            add_scene_url(base_url, scene_id, search_url, timeout)
+            current = get_scene(base_url, scene_id, timeout)
         deep_args["skip_scrapers"] = []
         deep_args["ignore_existing_urls"] = True
-        deep_args["prefer_filename"] = False
+        deep_args["prefer_filename"] = bool(search_url)
     else:
         # A generic dig deeper means "look again everywhere", not just at the
         # scrapers that have not been tried yet.
@@ -676,9 +711,10 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             "deepened": int(stored.get("deepened") or 0) + 1,
             "source_url": fresh.get("source_url"),
             "source_title": fresh.get("source_title"),
-            "ignore_existing_urls": True,
-            "prefer_filename": False,
+            "ignore_existing_urls": not bool(search_url),
+            "prefer_filename": bool(search_url),
             "filename_only": False,
+            "url_only": bool(search_url),
             "search_title": search_title,
             "search_url": search_url,
         })
@@ -1518,6 +1554,7 @@ def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[st
     scraper_id = str(args.get("scraper") or "")
     title = str(args.get("title") or "")
     url = args.get("url")
+    url_only = bool(args.get("url_only"))
     if scraper_id:
         scraper_id, url = canonical_scraper(base_url, scraper_id, url)
     if not scraper_id:
@@ -1528,7 +1565,8 @@ def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[st
     result_index = int(args.get("result_index") or 0)
     result_url = args.get("result_url")
     scenes, error, _ = core.scrape_scene_results(
-        base_url, scraper_id, title, url, timeout, include_image=True)
+        base_url, scraper_id, "" if url_only else title, url, timeout,
+        include_image=True)
     scene = core.choose_scene(scenes, result_index, result_url)
     if not scene:
         raise core.OrchestratorError(
@@ -1610,6 +1648,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     }
     exclude_studio = bool(args.get("exclude_studio"))
     ignore_existing_urls = bool(args.get("ignore_existing_urls"))
+    url_only = bool(args.get("url_only"))
     filename_only = bool(args.get("filename_only"))
     delete_performer_ids = {
         str(value) for value in args.get("delete_performers") or [] if value
@@ -1677,7 +1716,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     result_index = int(args.get("result_index") or 0)
     result_url = args.get("result_url")
     scenes, error, _ = core.scrape_scene_results(
-        base_url, scraper_id, title, url, timeout, include_image=True)
+        base_url, scraper_id, "" if url_only else title, url, timeout,
+        include_image=True)
     scene = core.choose_scene(scenes, result_index, result_url)
     if not scene:
         raise core.OrchestratorError(
@@ -1730,11 +1770,17 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         before = existing_ids()["urls"]
         if filename_only:
             before = []
+        elif url_only:
+            # The deep-search URL was already added to the scene.  Keep the
+            # scene's URLs as they are and add nothing from the scraper.
+            before = list(before)
         elif ignore_existing_urls:
             # Keep local/Jellyfin links, drop old external links that did not
             # match this scene.
             before = [value for value in before if core.is_local_url(value)]
-        after = merge_values(before, scene.get("urls") or [])
+        proposed_urls = (
+            [str(url)] if url_only and url else (scene.get("urls") or []))
+        after = merge_values(before, proposed_urls)
         if delete_urls:
             after = [value for value in after if value not in delete_urls]
         update["urls"] = after

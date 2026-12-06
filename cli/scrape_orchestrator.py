@@ -622,6 +622,7 @@ def build_tiers(filename: Optional[str], url: Optional[str],
                 scrapers: Sequence[Scraper],
                 config: Dict[str, Any],
                 urls: Optional[Sequence[str]] = None,
+                url_only: bool = False,
                 ) -> List[Tuple[str, List[Candidate]]]:
     priority = config.get("priority") or {}
     aliases = config.get("site_aliases") or {}
@@ -639,6 +640,14 @@ def build_tiers(filename: Optional[str], url: Optional[str],
             if scraper.id not in seen:
                 seen.add(scraper.id)
                 source.append((scraper, reason, candidate_url))
+
+    if url_only:
+        # A user-supplied source URL is authoritative: only run the scrapers
+        # that understand that URL, and don't fall back to title searches.
+        return ([("source", [
+            Candidate(s, "source", r, url=matched_url)
+            for s, r, matched_url in source
+        ])] if source else [])
 
     if filename:
         for scraper, reason in filename_matches(filename, scrapers, aliases):
@@ -1189,7 +1198,8 @@ def title_from_path(path: str) -> str:
 
 def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
              title: str, url: Optional[str], timeout: float,
-             concurrency: int, max_results: int = 5) -> List[Scored]:
+             concurrency: int, max_results: int = 5,
+             url_only: bool = False) -> List[Scored]:
     if not candidates:
         return []
     workers = max(1, min(concurrency, len(candidates)))
@@ -1202,7 +1212,8 @@ def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
                 candidate, {}, 0.0, 0.0, ["needs a URL"], 0.0,
                 "skipped: scraper needs a URL")]
         scenes, error, seconds = scrape_scene_results(
-            base_url, candidate.scraper.id, title, target_url, timeout)
+            base_url, candidate.scraper.id,
+            "" if url_only else title, target_url, timeout)
         if not scenes:
             return [Scored(candidate, {}, 0.0, 0.0, [], seconds, error)]
         output = []
