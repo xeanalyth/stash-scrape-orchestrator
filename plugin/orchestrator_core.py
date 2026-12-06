@@ -1042,7 +1042,7 @@ def resolve_entity(base_url: str, entity: str, name: str,
         found = find_one(base_url, entity, name, timeout)
         if found and found.get("id"):
             return str(found["id"])
-        if entity == "Studio":
+        if entity in ("Studio", "Tag"):
             normalized = find_by_normalized_name(
                 base_url, entity, name, timeout)
             if normalized:
@@ -1054,7 +1054,7 @@ def resolve_entity(base_url: str, entity: str, name: str,
     found = find_one(base_url, entity, name, timeout)
     if found and found.get("id"):
         return str(found["id"])
-    if entity == "Studio":
+    if entity in ("Studio", "Tag"):
         normalized = find_by_normalized_name(
             base_url, entity, name, timeout)
         if normalized:

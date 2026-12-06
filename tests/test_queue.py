@@ -17,6 +17,41 @@ sys.path.insert(0, str(ROOT / "plugin"))
 import ScrapeOrchestrator as plugin  # noqa: E402
 
 
+class DeepenTests(unittest.TestCase):
+    def test_dig_deeper_never_inherits_filename_only_reset(self):
+        from unittest import mock
+
+        stored = {
+            "scene": {"id": "42"},
+            "candidates": [{"scraper": "a", "score": 0.5}],
+            "tried_scrapers": ["a"],
+            "filename_only": True,
+            "ignore_existing_urls": True,
+            "deepened": 0,
+        }
+        captured = {}
+
+        def fake_preview(base_url, current, config, args):
+            captured.update(args)
+            return {"candidates": [], "tried_scrapers": []}
+
+        state = {"items": {"42": {"status": "pending", "preview": stored}}}
+        with mock.patch.object(plugin, "load_scan_state", return_value=state), \
+                mock.patch.object(plugin, "save_scan_state"), \
+                mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "get_scene", return_value={"id": "42"}), \
+                mock.patch.object(plugin.core, "list_scrapers", return_value=[]), \
+                mock.patch.object(plugin, "preview_scene", side_effect=fake_preview):
+            result = plugin.deepen({}, {"scene_id": "42"})
+
+        # The search still prefers the original filename...
+        self.assertTrue(captured.get("prefer_filename"))
+        self.assertTrue(captured.get("ignore_existing_urls"))
+        # ...but the resulting review must not reset the scene on apply.
+        self.assertFalse(captured.get("filename_only"))
+        self.assertFalse(result["preview"]["filename_only"])
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self):
         for name in ("queue.json", "state.json", "applied.json",

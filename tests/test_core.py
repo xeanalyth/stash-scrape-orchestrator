@@ -80,6 +80,20 @@ class ChooseSceneTests(unittest.TestCase):
             core.choose_scene(scenes, 99), scenes[0])
 
 
+class ResolveEntityTests(unittest.TestCase):
+    def test_tag_create_race_falls_back_to_normalized_lookup(self):
+        from unittest import mock
+        with mock.patch.object(core, "find_one", return_value=None), \
+                mock.patch.object(core, "find_by_normalized_name",
+                                  return_value={"id": "77"}), \
+                mock.patch.object(core, "create_entity",
+                                  side_effect=core.OrchestratorError(
+                                      "tag already exists")):
+            self.assertEqual(
+                core.resolve_entity("http://stash", "Tag", "Big Tits",
+                                    None, 10), "77")
+
+
 class ConfigWarningTests(unittest.TestCase):
     def test_unresolved_reported(self):
         scrapers = [scraper("pornhub", "Pornhub")]

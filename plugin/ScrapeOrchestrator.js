@@ -627,7 +627,8 @@
 
     React.useEffect(() => {
       setCandidateImage("");
-      setCoverChoice(preview && preview.filename_only ? "scraper" : "current");
+      setCoverChoice(preview && preview.filename_only && !preview.deepened
+        ? "scraper" : "current");
       setExcludedPerformers([]);
       setExcludedTags([]);
       setExcludeStudio(false);
@@ -1126,7 +1127,8 @@
       setCandidateImage("");
       // A filename-only review replaces the old metadata, so default to the
       // new scraped thumbnail instead of the existing scene cover.
-      setCoverChoice(preview && preview.filename_only ? "scraper" : "current");
+      setCoverChoice(preview && preview.filename_only && !preview.deepened
+        ? "scraper" : "current");
       if (!item || !candidate || !preview) return;
       const key = `${item.id}:${candidate.scraper}:`
         + `${candidate.result_index || 0}:${candidate.result_url || ""}`;
@@ -1312,6 +1314,11 @@
     };
 
     const startQueue = (force = false) => {
+      // Only one Process queue task is needed at a time.  While a job is
+      // running, further enqueues are picked up by the running worker, so
+      // starting another Stash task every few seconds just piles up
+      // duplicate plugin processes.
+      if (applyJobs.some((job) => job.status === "applying")) return;
       const now = Date.now();
       const wait = 5000 - (now - queueStartRef.current);
       if (!force && wait > 0) {
@@ -1393,7 +1400,8 @@
               exclude_studio: excludeStudio,
               ignore_existing_urls: Boolean(
                 preview && preview.ignore_existing_urls),
-              filename_only: Boolean(preview && preview.filename_only),
+              filename_only: Boolean(
+                preview && preview.filename_only && !preview.deepened),
               add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
               add_performers: Boolean(
                 (rows.find((row) => row.key === "performers") || {}).checked),

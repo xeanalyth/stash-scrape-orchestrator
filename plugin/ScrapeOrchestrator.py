@@ -656,7 +656,13 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         if stored.get("prefer_filename"):
             deep_args["prefer_filename"] = True
         if stored.get("filename_only"):
-            deep_args["filename_only"] = True
+            # A filename-only scan searched by the original filename and
+            # replaced metadata when applied.  A deeper dive stays in that
+            # search mode, but must never inherit the destructive reset: the
+            # resulting review merges with whatever is on the scene now.
+            deep_args["prefer_filename"] = True
+            deep_args["ignore_existing_urls"] = True
+        deep_args["filename_only"] = False
     fresh = preview_scene(base_url, current, config, deep_args)
 
     if custom_search:
@@ -733,6 +739,9 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         "deepened": int(stored.get("deepened") or 0) + 1,
         "source_url": fresh.get("source_url") or stored.get("source_url"),
         "source_title": fresh.get("source_title") or stored.get("source_title"),
+        # Digging deeper is exploratory: applying a dug result must merge with
+        # the scene's current metadata instead of resetting it.
+        "filename_only": False,
     })
     item["preview"] = out
     if item.get("status") in ("no_match", "error") and merged:
