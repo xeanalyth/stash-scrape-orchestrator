@@ -20,6 +20,7 @@ import re
 import shutil
 import signal
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -44,6 +45,54 @@ QUEUE_PATH = Path(os.environ.get(
 HISTORY_PATH = Path(os.environ.get(
     "SCRAPE_ORCHESTRATOR_HISTORY", HERE / "apply-history.jsonl"))
 _CONFIG_WARNED = False
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX
+    fcntl = None
+
+_WRITE_LOCKS: Dict[str, threading.Lock] = {}
+_WRITE_LOCKS_GUARD = threading.Lock()
+
+
+def atomic_json_write(path: Path, data: Any) -> None:
+    """Write JSON atomically with a unique temp file and a cross-process lock.
+
+    Multiple plugin processes can update the scan state and queue at once.
+    A shared ``*.tmp`` name let two writers interleave and produce valid JSON
+    followed by a second writer's tail, which is unrecoverable to the UI.
+    """
+    path = Path(path)
+    with _WRITE_LOCKS_GUARD:
+        thread_lock = _WRITE_LOCKS.setdefault(str(path), threading.Lock())
+    with thread_lock:
+        lock_path = path.with_name(path.name + ".lock")
+        lock_handle = None
+        try:
+            lock_handle = lock_path.open("a+", encoding="utf-8")
+            if fcntl:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+            tmp = path.with_name(
+                f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+            try:
+                with tmp.open("w", encoding="utf-8") as handle:
+                    json.dump(data, handle, ensure_ascii=False)
+                os.replace(tmp, path)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+        finally:
+            if lock_handle is not None:
+                if fcntl:
+                    try:
+                        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                lock_handle.close()
+
 
 # Synthetic source used when a pasted URL has no matching Stash scraper.
 GENERIC_SCRAPER = core.Scraper("generic-url", "Generic URL", [], ["URL"])
@@ -78,11 +127,20 @@ def progress(value: float) -> None:
 
 def load_scan_state() -> Dict[str, Any]:
     try:
-        with SCAN_STATE_PATH.open(encoding="utf-8") as handle:
-            data = json.load(handle)
-            return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        text = SCAN_STATE_PATH.read_text(encoding="utf-8")
+    except OSError:
         return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        # Recover the first complete object if a previous concurrent write
+        # appended a second writer's tail.
+        try:
+            data, end = json.JSONDecoder().raw_decode(text.lstrip())
+            log(f"scan state had {len(text) - end} trailing byte(s); recovered")
+        except ValueError:
+            return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_scan_state(state: Dict[str, Any]) -> None:
@@ -98,10 +156,7 @@ def save_scan_state(state: Dict[str, Any]) -> None:
     if "stop_requested" not in state and disk.get("stop_requested"):
         state["stop_requested"] = True
     state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    tmp = SCAN_STATE_PATH.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as handle:
-        json.dump(state, handle, ensure_ascii=False)
-    tmp.replace(SCAN_STATE_PATH)
+    atomic_json_write(SCAN_STATE_PATH, state)
 
 
 def load_applied_ids() -> set:
@@ -118,10 +173,7 @@ def load_applied_ids() -> set:
 
 
 def save_applied_ids(ids: set) -> None:
-    tmp = APPLIED_PATH.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as handle:
-        json.dump(sorted(ids), handle)
-    tmp.replace(APPLIED_PATH)
+    atomic_json_write(APPLIED_PATH, sorted(ids))
 
 
 def load_skipped_ids() -> set:
@@ -136,10 +188,7 @@ def load_skipped_ids() -> set:
 
 
 def save_skipped_ids(ids: set) -> None:
-    tmp = SKIPPED_PATH.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as handle:
-        json.dump(sorted(ids), handle)
-    tmp.replace(SKIPPED_PATH)
+    atomic_json_write(SKIPPED_PATH, sorted(ids))
 
 
 def applied_scene_ids(state: Dict[str, Any]) -> set:
@@ -1304,10 +1353,7 @@ def load_queue() -> Dict[str, Any]:
 
 
 def save_queue(data: Dict[str, Any]) -> None:
-    tmp = QUEUE_PATH.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False)
-    tmp.replace(QUEUE_PATH)
+    atomic_json_write(QUEUE_PATH, data)
 
 
 def append_history(preview: Dict[str, Any], entry: Dict[str, Any],

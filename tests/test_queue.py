@@ -264,6 +264,21 @@ class ClearCurrentTests(unittest.TestCase):
         self.assertEqual(result["kept_urls"], ["http://jellyfin:8096/x"])
 
 
+class ScanStateRecoveryTests(unittest.TestCase):
+    def test_trailing_writer_tail_is_recovered(self):
+        plugin.SCAN_STATE_PATH.write_text(
+            '{"items": {"1": {"status": "pending"}}} "}',
+            encoding="utf-8")
+        state = plugin.load_scan_state()
+        self.assertEqual(state["items"]["1"]["status"], "pending")
+
+    def test_atomic_write_produces_valid_json(self):
+        plugin.atomic_json_write(
+            plugin.SCAN_STATE_PATH, {"items": {"2": {"status": "pending"}}})
+        raw = plugin.SCAN_STATE_PATH.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(raw)["items"]["2"]["status"], "pending")
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self):
         for name in ("queue.json", "state.json", "applied.json",
