@@ -1544,13 +1544,14 @@
       const keyOf = (value) => String(value || "")
         .toLowerCase().replace(/[^a-z0-9]+/g, "");
       if (row.key === "title") {
-        const same = sameValue((preview.scene || {}).title, candidate.title);
+        const same = sameValue(
+          (preview.scene || {}).title, (candidate || {}).title);
         return h("span", { style: same ? { color: COLORS.ok } : S.cell },
           row.proposed || "—");
       }
       if (row.key === "urls") {
         const currentUrls = ((preview.scene || {}).urls) || [];
-        const candidateUrls = (candidate.urls || []);
+        const candidateUrls = ((candidate || {}).urls || []);
         const currentSet = new Set(currentUrls);
         const matched = candidateUrls.filter((url) => currentSet.has(url));
         const newUrls = candidateUrls.filter((url) => !currentSet.has(url));
@@ -1682,13 +1683,14 @@
       const keyOf = (value) => String(value || "")
         .toLowerCase().replace(/[^a-z0-9]+/g, "");
       if (row.key === "title") {
-        const same = sameValue((preview.scene || {}).title, candidate.title);
+        const same = sameValue(
+          (preview.scene || {}).title, (candidate || {}).title);
         return h("span", { style: same ? { color: COLORS.ok } : S.cell },
           row.current || "—");
       }
       if (row.key === "urls") {
         const currentUrls = ((preview.scene || {}).urls) || [];
-        const candidateUrls = (candidate.urls || []);
+        const candidateUrls = ((candidate || {}).urls || []);
         const candidateSet = new Set(candidateUrls);
         const matched = currentUrls.filter((url) => candidateSet.has(url));
         const currentOnly = currentUrls.filter((url) => !candidateSet.has(url));
@@ -2031,7 +2033,7 @@
                                   rel: "noopener noreferrer",
                                   style: { color: COLORS.accent },
                                 }, "Open external site")))),
-                          rows.map((row, i) => h("div", { key: row.key, style: fieldRow },
+                          candidate && rows.map((row, i) => h("div", { key: row.key, style: fieldRow },
                             h("input", {
                               type: "checkbox",
                               checked: row.checked
