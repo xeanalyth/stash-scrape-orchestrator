@@ -52,6 +52,36 @@ class DeepenTests(unittest.TestCase):
         self.assertFalse(result["preview"]["filename_only"])
 
 
+class UrlDeepenTests(unittest.TestCase):
+    def test_url_deep_search_adds_url_and_runs_url_only(self):
+        from unittest import mock
+
+        stored = {"scene": {"id": "42"}, "candidates": [],
+                  "tried_scrapers": [], "filename_only": False}
+        captured = {}
+
+        def fake_preview(base_url, current, config, args):
+            captured.update(args)
+            return {"candidates": [], "tried_scrapers": []}
+
+        state = {"items": {"42": {"status": "pending", "preview": stored}}}
+        with mock.patch.object(plugin, "load_scan_state", return_value=state), \
+                mock.patch.object(plugin, "save_scan_state"), \
+                mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "get_scene", return_value={"id": "42"}), \
+                mock.patch.object(plugin.core, "list_scrapers", return_value=[]), \
+                mock.patch.object(plugin, "add_scene_url") as add_url, \
+                mock.patch.object(plugin, "preview_scene", side_effect=fake_preview):
+            result = plugin.deepen(
+                {}, {"scene_id": "42", "search_url": "https://pornhub.com/x"})
+
+        add_url.assert_called_once()
+        self.assertTrue(captured.get("url_only"))
+        self.assertTrue(captured.get("prefer_filename"))
+        self.assertTrue(result["preview"]["url_only"])
+        self.assertFalse(result["preview"]["filename_only"])
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self):
         for name in ("queue.json", "state.json", "applied.json",
