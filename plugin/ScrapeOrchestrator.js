@@ -146,7 +146,9 @@
     return text(a).trim() === text(b).trim();
   }
 
-  function fieldRows(current, candidate) {
+  function fieldRows(current, candidate, includeAll = false) {
+    includeAll = includeAll || !candidate
+      || Object.keys(candidate || {}).length === 0;
     const rows = [];
     const formatValue = (key, value) => (
       key === "urls" && Array.isArray(value) ? value.join("\n") : text(value)
@@ -158,7 +160,7 @@
       return false;
     };
     const add = (key, label, currentValue, proposedValue, kind) => {
-      if (sameValue(currentValue, proposedValue)) return;
+      if (!includeAll && sameValue(currentValue, proposedValue)) return;
       rows.push({
         key, label, kind: kind || "text",
         current: formatValue(key, currentValue),
@@ -190,7 +192,7 @@
       });
     };
     const addMeta = (key, label, currentValue, proposedValue, checked) => {
-      if (isEmptyValue(currentValue) && isEmptyValue(proposedValue)) return;
+      if (!includeAll && isEmptyValue(currentValue) && isEmptyValue(proposedValue)) return;
       // A scraper that returns no tags/performers may still mean the old ones
       // should be replaced.  Tick those rows automatically so the reviewer
       // sees that applying will clear the existing list.
@@ -228,7 +230,7 @@
     const currentUrls = Array.isArray(current.urls) ? current.urls : [];
     const candidateUrls = Array.isArray(candidate.urls) ? candidate.urls : [];
     const newUrls = candidateUrls.filter((url) => !currentUrls.includes(url));
-    if (currentUrls.length || candidateUrls.length) {
+    if (includeAll || currentUrls.length || candidateUrls.length) {
       rows.push({
         key: "urls", label: "URLs", kind: "meta",
         current: formatValue("urls", currentUrls),
@@ -437,7 +439,7 @@
         setRows([]);
         return;
       }
-      setRows(fieldRows(preview.scene || {}, candidate));
+      setRows(fieldRows(preview.scene || {}, candidate, !candidate));
     }, [candidate && candidate.scraper, preview]);
 
     React.useEffect(() => {
@@ -525,7 +527,7 @@
         });
         if (data && data.scene) {
           setPreview((prev) => (prev ? { ...prev, scene: data.scene } : prev));
-          setRows(fieldRows(data.scene, candidate || {}));
+          setRows(fieldRows(data.scene, candidate || {}, !candidate));
         }
       } catch (exc) {
         setError(String(exc && exc.message || exc));
@@ -678,7 +680,7 @@
         setCurrent(data);
         const preview = data.preview || {};
         const candidate = (preview.candidates || [])[0] || {};
-        setRows(fieldRows(preview.scene || {}, candidate));
+        setRows(fieldRows(preview.scene || {}, candidate, !candidate));
       }).catch((exc) => {
         if (!cancelled) setError(String(exc && exc.message || exc));
       });
@@ -764,7 +766,8 @@
       setSelected(nextIndex);
       if (preview) {
         setRows(fieldRows(preview.scene || {},
-          (preview.candidates || [])[nextIndex] || {}));
+          (preview.candidates || [])[nextIndex] || {},
+          !((preview.candidates || [])[nextIndex])));
       }
     };
 
@@ -865,7 +868,7 @@
             ...prev,
             preview: { ...(prev.preview || {}), scene: data.scene },
           } : prev));
-          setRows(fieldRows(data.scene, candidate || {}));
+          setRows(fieldRows(data.scene, candidate || {}, !candidate));
         }
       } catch (exc) {
         setError(String(exc && exc.message || exc));
@@ -1103,6 +1106,8 @@
     const [extraTags, setExtraTags] = React.useState([]);
     const [extraUrls, setExtraUrls] = React.useState([]);
     const [manualStudio, setManualStudio] = React.useState("");
+    const [manualValues, setManualValues] = React.useState({});
+    const [openEditors, setOpenEditors] = React.useState({});
     const [extraPerformerInput, setExtraPerformerInput] = React.useState("");
     const [extraTagInput, setExtraTagInput] = React.useState("");
     const [extraUrlInput, setExtraUrlInput] = React.useState("");
@@ -1260,6 +1265,8 @@
       setExtraTags([]);
       setExtraUrls([]);
       setManualStudio("");
+      setManualValues({});
+      setOpenEditors({});
       setExtraPerformerInput("");
       setExtraTagInput("");
       setExtraUrlInput("");
@@ -1272,7 +1279,7 @@
         setCurrent(data);
         const preview = data.preview || {};
         const candidate = (preview.candidates || [])[0] || {};
-        setRows(fieldRows(preview.scene || {}, candidate));
+        setRows(fieldRows(preview.scene || {}, candidate, !candidate));
       }).catch((exc) => {
         if (!cancelled) setError(String(exc && exc.message || exc));
       });
@@ -1305,7 +1312,7 @@
           selected, Math.max(0, candidates.length - 1));
         setSelected(nextSelected);
         setRows(fieldRows(stored.scene || {},
-          candidates[nextSelected] || {}));
+          candidates[nextSelected] || {}, !candidates[nextSelected]));
       } catch (_) {
         // The item may have been replaced by another operation.
       }
@@ -1411,8 +1418,13 @@
       || deleteTags.length > 0
       || deletePerformers.length > 0
       || deleteUrls.length > 0
-      || rows.some((row) => row.checked);
-    const nothingToChange = Boolean(current && candidate) && !hasReviewChanges;
+      || rows.some((row) => row.checked)
+      || Object.keys(manualValues).length > 0
+      || extraPerformers.length > 0
+      || extraTags.length > 0
+      || extraUrls.length > 0
+      || Boolean(manualStudio.trim());
+    const nothingToChange = Boolean(current) && !hasReviewChanges;
 
     React.useEffect(() => {
       setCandidateImage("");
@@ -1454,7 +1466,8 @@
       setSelected(nextIndex);
       if (preview) {
         setRows(fieldRows(preview.scene || {},
-          (preview.candidates || [])[nextIndex] || {}));
+          (preview.candidates || [])[nextIndex] || {},
+          !((preview.candidates || [])[nextIndex])));
       }
     };
 
@@ -1655,8 +1668,8 @@
     };
 
     const apply = async () => {
-      if (!candidate || !preview || !item || itemApplied) return;
-      if (candidate.weak && !window.confirm(
+      if (!preview || !item || itemApplied) return;
+      if (candidate && candidate.weak && !window.confirm(
         `Weak match: score ${Number(candidate.score || 0).toFixed(3)} is below `
         + `${candidate.required_score || "the"} threshold. Apply anyway?`)) {
         return;
@@ -1688,6 +1701,9 @@
       if (manualStudio.trim() && !fields.includes("studio")) {
         fields.push("studio");
       }
+      for (const key of Object.keys(manualValues)) {
+        if (!fields.includes(key)) fields.push(key);
+      }
       if (!fields.length && !markOrganized) {
         // Nothing to apply: move on (or back from the last entry).
         if (nextUnactionedIndex !== null) {
@@ -1698,7 +1714,7 @@
         return;
       }
       const target = item;
-      const targetCandidate = candidate;
+      const targetCandidate = candidate || {};
       const targetPreview = preview;
       const label = target.file || target.title || `scene ${target.id}`;
       try {
@@ -1708,10 +1724,10 @@
             type: "apply",
             sceneId: String(target.id),
             label,
-            scraper: targetCandidate.scraper,
+            scraper: targetCandidate.scraper || "",
             payload: {
               scene_id: String(target.id),
-              scraper: targetCandidate.scraper,
+              scraper: targetCandidate.scraper || "",
               title: targetPreview.source_title,
               url: targetCandidate.source_url || targetPreview.source_url,
               result_index: targetCandidate.result_index || 0,
@@ -1738,6 +1754,7 @@
               extra_tags: extraTags,
               extra_urls: extraUrls,
               manual_studio: manualStudio.trim(),
+              manual_values: manualValues,
               clear_tags: clearTags,
               clear_performers: clearPerformers,
             },
@@ -1772,7 +1789,7 @@
             ...prev,
             preview: { ...(prev.preview || {}), scene: data.scene },
           } : prev));
-          setRows(fieldRows(data.scene, candidate || {}));
+          setRows(fieldRows(data.scene, candidate || {}, !candidate));
           setCoverChoice("current");
           setDeleteTags([]);
           setDeletePerformers([]);
@@ -1997,7 +2014,7 @@
               h(Pill, {
                 key: `tag:${tag.id || tag.name}`,
                 label: tag.matched_name || tag.name,
-                kind: "new",
+                kind: (tag.exists || tag.id) ? "match" : "create",
                 detail: tag.name,
                 excluded: excludedTags.includes(tag.name),
                 onClick: () => {
@@ -2145,6 +2162,212 @@
             })));
       }
       return h("span", { style: { ...S.cell, ...S.muted } }, row.current || "—");
+    };
+
+    const MULTI_MANUAL_FIELDS = new Set(["performers", "tags", "urls"]);
+    const SCALAR_EDITABLE_FIELDS = new Set([
+      "title", "code", "date", "details", "studio",
+    ]);
+    const toggleEditor = (key) => setOpenEditors((current) => ({
+      ...current, [key]: !current[key],
+    }));
+    const markRowChecked = (key, checked = true) => {
+      setRows((currentRows) => currentRows.map((row) =>
+        row.key === key ? { ...row, checked } : row));
+    };
+    const manualListFor = (key) => (
+      key === "performers" ? extraPerformers
+        : key === "tags" ? extraTags
+          : key === "urls" ? extraUrls : []
+    );
+    const setManualListFor = (key, value) => {
+      if (key === "performers") setExtraPerformers(value);
+      else if (key === "tags") setExtraTags(value);
+      else if (key === "urls") setExtraUrls(value);
+    };
+    const manualInputFor = (key) => (
+      key === "performers"
+        ? [extraPerformerInput, setExtraPerformerInput,
+            "Add performer by name…"]
+        : key === "tags"
+          ? [extraTagInput, setExtraTagInput, "Add tag by name…"]
+          : [extraUrlInput, setExtraUrlInput, "Add source URL…"]
+    );
+    const manualDisplay = (row) => {
+      if (MULTI_MANUAL_FIELDS.has(row.key)) {
+        const values = manualListFor(row.key);
+        if (!values.length) return null;
+        return h("div", {
+          style: { display: "flex", flexWrap: "wrap", gap: "4px",
+            marginTop: "4px" },
+        }, values.map((entry) => h(Pill, {
+          key: `${row.key}:manual:${entry}`,
+          label: entry, kind: "new",
+          detail: "Manual addition; click to remove",
+          onClick: () => {
+            setManualListFor(row.key,
+              values.filter((item) => item !== entry));
+          },
+        })));
+      }
+      if (row.key === "studio") {
+        if (!manualStudio) return null;
+        return h("div", { style: { marginTop: "4px" } },
+          h(Pill, {
+            label: manualStudio, kind: "new",
+            detail: "Manual studio; click to remove",
+            onClick: () => setManualStudio(""),
+          }));
+      }
+      if (SCALAR_EDITABLE_FIELDS.has(row.key) && manualValues[row.key]) {
+        return h("div", {
+          style: { marginTop: "4px", color: COLORS.accent, fontSize: "12px" },
+        }, `Manual: ${manualValues[row.key]}`);
+      }
+      return null;
+    };
+    const manualEditor = (row) => {
+      if (MULTI_MANUAL_FIELDS.has(row.key)) {
+        const [value, setValue, placeholder] = manualInputFor(row.key);
+        return h("div", {
+          style: { display: "flex", gap: "6px", alignItems: "center",
+            flexWrap: "wrap", marginTop: "6px" },
+        },
+          h("input", {
+            type: "text", value, placeholder,
+            onChange: (e) => setValue(e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === "Enter") {
+                addExtraValue(value, setValue,
+                  manualListFor(row.key), (next) => {
+                    setManualListFor(row.key, next);
+                    markRowChecked(row.key);
+                  });
+              }
+            },
+            style: {
+              padding: "6px 8px", borderRadius: "8px",
+              border: `1px solid ${COLORS.line}`,
+              background: COLORS.bg, color: COLORS.text,
+              font: "12px/1.2 system-ui, sans-serif",
+              minWidth: "200px", flex: "1 1 200px",
+            },
+          }),
+          h("button", {
+            type: "button", style: pageButton,
+            onClick: () => addExtraValue(value, setValue,
+              manualListFor(row.key), (next) => {
+                setManualListFor(row.key, next);
+                markRowChecked(row.key);
+              }),
+          }, "Add"));
+      }
+      if (row.key === "studio") {
+        return h("div", {
+          style: { display: "flex", gap: "6px", alignItems: "center",
+            flexWrap: "wrap", marginTop: "6px" },
+        },
+          h("input", {
+            type: "text", value: studioInput,
+            placeholder: "Set studio by name…",
+            onChange: (e) => setStudioInput(e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === "Enter" && studioInput.trim()) {
+                setManualStudio(studioInput.trim());
+                setStudioInput("");
+                markRowChecked("studio");
+              }
+            },
+            style: {
+              padding: "6px 8px", borderRadius: "8px",
+              border: `1px solid ${COLORS.line}`,
+              background: COLORS.bg, color: COLORS.text,
+              font: "12px/1.2 system-ui, sans-serif",
+              minWidth: "200px", flex: "1 1 200px",
+            },
+          }),
+          h("button", {
+            type: "button", style: pageButton,
+            onClick: () => {
+              if (studioInput.trim()) {
+                setManualStudio(studioInput.trim());
+                setStudioInput("");
+                markRowChecked("studio");
+              }
+            },
+          }, "Set"));
+      }
+      if (SCALAR_EDITABLE_FIELDS.has(row.key)) {
+        const value = manualValues[row.key]
+          ?? (candidate ? row.proposed : row.current) ?? "";
+        return h("div", {
+          style: { display: "flex", gap: "6px", alignItems: "center",
+            flexWrap: "wrap", marginTop: "6px" },
+        },
+          h("input", {
+            type: "text", value,
+            placeholder: `Edit ${row.label.toLowerCase()}…`,
+            onChange: (e) => {
+              setManualValues((current) => ({
+                ...current, [row.key]: e.target.value,
+              }));
+              markRowChecked(row.key);
+            },
+            style: {
+              padding: "6px 8px", borderRadius: "8px",
+              border: `1px solid ${COLORS.line}`,
+              background: COLORS.bg, color: COLORS.text,
+              font: "12px/1.2 system-ui, sans-serif",
+              minWidth: "200px", flex: "1 1 200px",
+            },
+          }),
+          h("button", {
+            type: "button", style: pageButton,
+            onClick: () => {
+              setManualValues((current) => ({
+                ...current, [row.key]: value,
+              }));
+              markRowChecked(row.key);
+              toggleEditor(row.key);
+            },
+          }, "Save"));
+      }
+      return null;
+    };
+    const labelCell = (row) => h("div", {
+      style: { display: "flex", alignItems: "center", gap: "6px",
+        fontWeight: 600, minWidth: 0 },
+    },
+      h("span", null, row.label),
+      MULTI_MANUAL_FIELDS.has(row.key) && h("button", {
+        type: "button",
+        title: `Add ${row.label.toLowerCase()}`,
+        onClick: () => toggleEditor(row.key),
+        style: {
+          border: `1px solid ${COLORS.line}`, background: COLORS.panel,
+          color: COLORS.text, borderRadius: "999px", width: "22px",
+          height: "22px", lineHeight: "18px", cursor: "pointer",
+          padding: 0, flex: "0 0 auto", fontSize: "15px",
+        },
+      }, openEditors[row.key] ? "−" : "+"),
+      SCALAR_EDITABLE_FIELDS.has(row.key) && h("button", {
+        type: "button",
+        title: `Edit ${row.label.toLowerCase()}`,
+        onClick: () => toggleEditor(row.key),
+        style: {
+          border: "none", background: "transparent", color: COLORS.muted,
+          cursor: "pointer", padding: "0 2px", fontSize: "13px",
+          lineHeight: 1, flex: "0 0 auto",
+        },
+      }, "✎"));
+    const valuesCell = (row, side) => {
+      const content = side === "proposed"
+        ? (candidate ? proposedCell(row) : null)
+        : currentCell(row);
+      return h("div", { style: S.cell },
+        content,
+        manualDisplay(row),
+        openEditors[row.key] && manualEditor(row));
     };
 
     return h("div", { style: { padding: "18px", maxWidth: "1500px", margin: "0 auto" } },
@@ -2354,9 +2577,14 @@
                             style: { ...S.muted, marginBottom: "8px" },
                           }, "Filename-only scan — existing metadata is ignored and will be replaced on apply."),
                           h("div", { style: { fontWeight: 700, marginBottom: "8px" } }, "Proposed changes"),
-                          h("div", { style: fieldRow },
+                          h("div", {
+                            style: { ...fieldRow, gridTemplateColumns: candidate
+                              ? "26px 110px minmax(0,1fr) minmax(0,1fr)"
+                              : "26px 110px minmax(0,1fr)" },
+                          },
                             h("span"), h("span", { style: { fontWeight: 600 } }, "Field"),
-                            h("span", { style: S.muted }, "Current"), h("span", null, "Proposed")),
+                            h("span", { style: S.muted }, "Current"),
+                            candidate && h("span", null, "Proposed")),
                           candidate && h("div", { style: fieldRow },
                             h("input", {
                               type: "checkbox",
@@ -2413,7 +2641,12 @@
                                   rel: "noopener noreferrer",
                                   style: { color: COLORS.accent },
                                 }, "Open external site")))),
-                          candidate && rows.map((row, i) => h("div", { key: row.key, style: fieldRow },
+                          rows.map((row, i) => h("div", {
+                            key: row.key,
+                            style: { ...fieldRow, gridTemplateColumns: candidate
+                              ? "26px 110px minmax(0,1fr) minmax(0,1fr)"
+                              : "26px 110px minmax(0,1fr)" },
+                          },
                             h("input", {
                               type: "checkbox",
                               checked: row.checked
@@ -2431,124 +2664,16 @@
                                 setRows(next);
                               },
                             }),
-                            h("span", { style: { fontWeight: 600 } }, row.label),
-                            h("div", { style: S.cell }, currentCell(row)),
-                            h("div", { style: S.cell }, proposedCell(row)))),
-                          nothingToChange && h("div", {
+                            labelCell(row),
+                            valuesCell(row, "current"),
+                            candidate && valuesCell(row, "proposed"))),
+                          candidate && nothingToChange && h("div", {
                             style: { ...S.muted, marginTop: "12px" },
                           }, "Nothing to review — everything already matches."),
-                          !candidate && h("div", {
+                          !candidate && !hasReviewChanges && h("div", {
                             style: { ...S.muted, marginTop: "12px" },
-                          }, "No scraper result — use Dig deeper or a Deep search below, "
-                            + "or clear the current metadata and scan again."),
-                          h("div", {
-                            style: {
-                              marginTop: "12px", padding: "10px",
-                              borderRadius: "8px",
-                              border: `1px solid ${COLORS.line}`,
-                              background: COLORS.panel,
-                            },
-                          },
-                            h("div", { style: { fontWeight: 600,
-                              marginBottom: "6px" } }, "Add missing details"),
-                            [
-                              { key: "performers", label: "Performers",
-                                value: extraPerformerInput,
-                                setValue: setExtraPerformerInput,
-                                list: extraPerformers,
-                                setList: setExtraPerformers,
-                                placeholder: "Add performer by name…" },
-                              { key: "tags", label: "Tags",
-                                value: extraTagInput,
-                                setValue: setExtraTagInput,
-                                list: extraTags,
-                                setList: setExtraTags,
-                                placeholder: "Add tag by name…" },
-                              { key: "urls", label: "URLs",
-                                value: extraUrlInput,
-                                setValue: setExtraUrlInput,
-                                list: extraUrls,
-                                setList: setExtraUrls,
-                                placeholder: "Add source URL…" },
-                            ].map((cfg) => h("div", {
-                              key: cfg.key,
-                              style: { display: "flex", gap: "6px",
-                                alignItems: "center", flexWrap: "wrap",
-                                marginTop: "6px" },
-                            },
-                              h("span", { style: { width: "74px",
-                                ...S.muted } }, cfg.label),
-                              h("input", {
-                                type: "text", value: cfg.value,
-                                placeholder: cfg.placeholder,
-                                onChange: (e) => cfg.setValue(e.target.value),
-                                onKeyDown: (e) => {
-                                  if (e.key === "Enter") {
-                                    addExtraValue(cfg.value, cfg.setValue,
-                                      cfg.list, cfg.setList);
-                                  }
-                                },
-                                style: {
-                                  padding: "6px 8px", borderRadius: "8px",
-                                  border: `1px solid ${COLORS.line}`,
-                                  background: COLORS.bg, color: COLORS.text,
-                                  font: "12px/1.2 system-ui, sans-serif",
-                                  minWidth: "220px", flex: "1 1 220px",
-                                },
-                              }),
-                              h("button", {
-                                type: "button", style: pageButton,
-                                onClick: () => addExtraValue(cfg.value,
-                                  cfg.setValue, cfg.list, cfg.setList),
-                              }, "Add"),
-                              cfg.list.map((entry) => h(Pill, {
-                                key: `${cfg.key}:${entry}`,
-                                label: entry, kind: "new",
-                                detail: "Manual addition; click to remove",
-                                onClick: () => cfg.setList(
-                                  cfg.list.filter((item) => item !== entry)),
-                              })))),
-                            h("div", { style: { display: "flex", gap: "6px",
-                              alignItems: "center", flexWrap: "wrap",
-                              marginTop: "6px" } },
-                              h("span", { style: { width: "74px",
-                                ...S.muted } }, "Studio"),
-                              h("input", {
-                                type: "text", value: studioInput,
-                                placeholder: "Set studio by name…",
-                                onChange: (e) => setStudioInput(e.target.value),
-                                onKeyDown: (e) => {
-                                  if (e.key === "Enter") {
-                                    const value = studioInput.trim();
-                                    if (value) {
-                                      setManualStudio(value);
-                                      setStudioInput("");
-                                    }
-                                  }
-                                },
-                                style: {
-                                  padding: "6px 8px", borderRadius: "8px",
-                                  border: `1px solid ${COLORS.line}`,
-                                  background: COLORS.bg, color: COLORS.text,
-                                  font: "12px/1.2 system-ui, sans-serif",
-                                  minWidth: "220px", flex: "1 1 220px",
-                                },
-                              }),
-                              h("button", {
-                                type: "button", style: pageButton,
-                                onClick: () => {
-                                  const value = studioInput.trim();
-                                  if (value) {
-                                    setManualStudio(value);
-                                    setStudioInput("");
-                                  }
-                                },
-                              }, "Set"),
-                              manualStudio && h(Pill, {
-                                label: manualStudio, kind: "new",
-                                detail: "Manual studio; click to remove",
-                                onClick: () => setManualStudio(""),
-                              }))),
+                          }, "No scraper result — use the + and edit controls, "
+                            + "or Dig deeper or run a Deep search."),
                           h("div", {
                             style: { display: "flex", gap: "8px",
                               flexWrap: "wrap", alignItems: "center",
@@ -2618,11 +2743,11 @@
                                 : "Dig deeper"),
                               h("button", { type: "button", style:
                                 currentJob || currentDeepenJob || itemApplied
-                                  || nothingToChange || !candidate
+                                  || !hasReviewChanges
                                   ? S.button : S.primary,
                                 disabled: Boolean(currentJob)
                                   || Boolean(currentDeepenJob) || itemApplied
-                                  || !candidate,
+                                  || !hasReviewChanges,
                                 onClick: apply },
                                 currentJob
                                   ? (currentJob.status === "applying"
@@ -2631,9 +2756,9 @@
                                     ? (currentDeepenJob.status === "applying"
                                         ? "Digging…" : "Dig queued")
                                   : itemApplied ? "Already Applied"
-                                  : nothingToChange
+                                  : !hasReviewChanges
                                     ? (isLastItem ? "Previous" : "Next")
-                                  : !candidate ? "No result"
+                                  : !candidate ? "Apply manual values"
                                   : isLastItem
                                     ? "Apply & Previous"
                                     : "Apply selected & next"))))),

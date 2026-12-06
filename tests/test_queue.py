@@ -321,6 +321,46 @@ class ManualExtrasApplyTests(unittest.TestCase):
         self.assertIn("https://example.com/v", update["urls"])
 
 
+class ManualValuesApplyTests(unittest.TestCase):
+    def test_apply_manual_values_without_scraper(self):
+        from unittest import mock
+        captured = {}
+
+        def fake_graphql(base_url, query, variables=None, timeout=60):
+            captured["input"] = (variables or {}).get("input") or {}
+            return {"data": {"sceneUpdate": {"id": "42"}}}
+
+        existing = {
+            "before": {"title": "", "code": "", "details": "", "date": None,
+                       "organized": False, "urls": [],
+                       "studio_id": None, "performer_ids": [], "tag_ids": []},
+            "urls": [], "studio_id": "", "studio_name": "",
+            "performer_ids": [], "performer_names": {},
+            "tag_ids": [], "tag_names": {},
+        }
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "scene_existing",
+                                  return_value=existing), \
+                mock.patch.object(plugin.core, "graphql",
+                                  side_effect=fake_graphql), \
+                mock.patch.object(plugin, "append_apply_history"):
+            result = plugin.apply_selected({}, {
+                "scene_id": "42",
+                "fields": ["title", "date", "details"],
+                "manual_values": {
+                    "title": "Manual Title",
+                    "date": "2024-05-06",
+                    "details": "Manual details",
+                },
+            })
+
+        update = captured["input"]
+        self.assertEqual(update["title"], "Manual Title")
+        self.assertEqual(update["date"], "2024-05-06")
+        self.assertEqual(update["details"], "Manual details")
+        self.assertEqual(result["changes"]["title"], "Manual Title")
+
+
 class ClearEntityRowsTests(unittest.TestCase):
     def test_checked_empty_rows_clear_old_performers_and_tags(self):
         from unittest import mock

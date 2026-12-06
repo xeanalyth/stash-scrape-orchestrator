@@ -2095,6 +2095,18 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     ]
     manual_studio = " ".join(
         str(args.get("manual_studio") or "").split())
+    manual_values: Dict[str, str] = {}
+    raw_manual_values = args.get("manual_values") or {}
+    if isinstance(raw_manual_values, dict):
+        for key in ("title", "code", "details", "date", "studio"):
+            if key not in raw_manual_values:
+                continue
+            value = raw_manual_values.get(key)
+            value = " ".join(str(value or "").split())
+            if value:
+                manual_values[key] = value
+    if manual_values.get("studio"):
+        manual_studio = manual_values["studio"]
     clear_tags = bool(args.get("clear_tags"))
     clear_performers = bool(args.get("clear_performers"))
     if extra_performers:
@@ -2105,6 +2117,12 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         fields.add("urls")
     if manual_studio:
         fields.add("studio")
+    for key in manual_values:
+        fields.add(key)
+    manual_only = bool(
+        manual_values or extra_performers or extra_tags or extra_urls
+        or manual_studio or delete_performer_ids or delete_tag_ids
+        or delete_urls or clear_tags or clear_performers)
     organized_only = bool(args.get("organized")) and not fields
     log(
         "apply request "
@@ -2117,10 +2135,13 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         f"excluded_performers={sorted(excluded_performers)} "
         f"extra_performers={extra_performers} extra_tags={extra_tags} "
         f"extra_urls={extra_urls} manual_studio={manual_studio!r} "
+        f"manual_values={manual_values} "
         f"exclude_studio={exclude_studio} organized={bool(args.get('organized'))}"
     )
-    if not scene_id or (not scraper_id and not organized_only):
-        raise core.OrchestratorError("scene_id and scraper are required")
+    if not scene_id or (
+            not scraper_id and not organized_only and not manual_only):
+        raise core.OrchestratorError(
+            "scene_id and scraper are required unless applying manual values")
     config = core.load_config(CONFIG_PATH)
     apply_config = config.get("apply") or {}
     timeout = float((config.get("orchestrator") or {}).get(
@@ -2158,11 +2179,16 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             "organized": True,
         }
 
-    log(f"apply scrape scene={scene_id} scraper={scraper_id} url={url or '-'}")
+    log(f"apply scrape scene={scene_id} scraper={scraper_id or '-'} "
+        f"url={url or '-'}")
     result_index = int(args.get("result_index") or 0)
     result_url = args.get("result_url")
     generic = bool(args.get("generic")) or scraper_id == "generic-url"
-    if generic:
+    if not scraper_id:
+        # No scraper result: apply only the reviewer's manual values.
+        scene = {}
+        error = ""
+    elif generic:
         scene = generic_scene(str(url or ""), timeout)
         error = ""
     else:
@@ -2170,7 +2196,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             base_url, scraper_id, "" if url_only else title, url, timeout,
             include_image=True)
         scene = core.choose_scene(scenes, result_index, result_url)
-    if not scene:
+    if not scene and scraper_id:
         raise core.OrchestratorError(
             f"scraper {scraper_id} returned no result: {error or 'empty'}")
     log(
@@ -2205,7 +2231,11 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     def apply_scalar(field: str, value: Any) -> None:
         if field not in fields:
             return
-        if value in (None, "", []):
+        manual = manual_values.get(field)
+        if manual:
+            value = manual
+            log(f"apply scene={scene_id} {field}: manual {value!r}")
+        elif value in (None, "", []):
             log(f"apply scene={scene_id} {field}: skipped (scraper returned empty)")
             return
         update[field] = value
