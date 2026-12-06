@@ -147,8 +147,9 @@
   }
 
   function fieldRows(current, candidate, includeAll = false) {
+    candidate = candidate || {};
     includeAll = includeAll || !candidate
-      || Object.keys(candidate || {}).length === 0;
+      || Object.keys(candidate).length === 0;
     const rows = [];
     const formatValue = (key, value) => (
       key === "urls" && Array.isArray(value) ? value.join("\n") : text(value)
@@ -166,8 +167,10 @@
         current: formatValue(key, currentValue),
         proposed: formatValue(key, proposedValue),
         // Don't replace an existing value with nothing just because the
-        // scraper returned no data for this field.
-        checked: !(isEmptyValue(proposedValue) && !isEmptyValue(currentValue)),
+        // scraper returned no data for this field.  Empty/empty rows are
+        // shown for editing but start unticked.
+        checked: !sameValue(currentValue, proposedValue)
+          && !(isEmptyValue(proposedValue) && !isEmptyValue(currentValue)),
       });
     };
     const entityKey = (value) => String(value || "")
@@ -206,16 +209,11 @@
           isEmptyValue(proposedValue) && !isEmptyValue(currentValue))),
       });
     };
-    const studioChanged = (() => {
-      if (!candidate.studio_match) return false;
-      const currentStudio = current.studio || {};
-      const match = candidate.studio_match;
-      if (currentStudio.id && match.id &&
-          String(currentStudio.id) === String(match.id)) return false;
-      const currentName = entityKey(currentStudio.name);
-      const proposedName = entityKey(match.matched_name || match.name);
-      return !currentName || currentName !== proposedName;
-    })();
+    // Include a proposed studio by default.  Keeping the studio ticked even
+    // when it already matches avoids a scrape that silently leaves an empty
+    // studio in place; reviewers can still untick the row or exclude the pill.
+    const hasProposedStudio = !isEmptyValue(
+      candidate.studio && candidate.studio.name);
     // Title is useful to see even when it already matches.
     rows.push({
       key: "title", label: "Title", kind: "text",
@@ -239,7 +237,7 @@
       });
     }
     addMeta("studio", "Studio", current.studio && current.studio.name,
-            candidate.studio && candidate.studio.name, studioChanged);
+            candidate.studio && candidate.studio.name, hasProposedStudio);
     addMeta("performers", "Performers", current.performers, candidate.performers,
             hasNewEntity(current.performers, candidate.performers));
     addMeta("tags", "Tags", current.tags,
@@ -439,7 +437,7 @@
         setRows([]);
         return;
       }
-      setRows(fieldRows(preview.scene || {}, candidate, !candidate));
+      setRows(fieldRows(preview.scene || {}, candidate, true));
     }, [candidate && candidate.scraper, preview]);
 
     React.useEffect(() => {
@@ -527,7 +525,7 @@
         });
         if (data && data.scene) {
           setPreview((prev) => (prev ? { ...prev, scene: data.scene } : prev));
-          setRows(fieldRows(data.scene, candidate || {}, !candidate));
+          setRows(fieldRows(data.scene, candidate || {}, true));
         }
       } catch (exc) {
         setError(String(exc && exc.message || exc));
@@ -680,7 +678,7 @@
         setCurrent(data);
         const preview = data.preview || {};
         const candidate = (preview.candidates || [])[0] || {};
-        setRows(fieldRows(preview.scene || {}, candidate, !candidate));
+        setRows(fieldRows(preview.scene || {}, candidate, true));
       }).catch((exc) => {
         if (!cancelled) setError(String(exc && exc.message || exc));
       });
@@ -767,7 +765,7 @@
       if (preview) {
         setRows(fieldRows(preview.scene || {},
           (preview.candidates || [])[nextIndex] || {},
-          !((preview.candidates || [])[nextIndex])));
+          true));
       }
     };
 
@@ -868,7 +866,7 @@
             ...prev,
             preview: { ...(prev.preview || {}), scene: data.scene },
           } : prev));
-          setRows(fieldRows(data.scene, candidate || {}, !candidate));
+          setRows(fieldRows(data.scene, candidate || {}, true));
         }
       } catch (exc) {
         setError(String(exc && exc.message || exc));
@@ -1279,7 +1277,7 @@
         setCurrent(data);
         const preview = data.preview || {};
         const candidate = (preview.candidates || [])[0] || {};
-        setRows(fieldRows(preview.scene || {}, candidate, !candidate));
+        setRows(fieldRows(preview.scene || {}, candidate, true));
       }).catch((exc) => {
         if (!cancelled) setError(String(exc && exc.message || exc));
       });
@@ -1312,7 +1310,7 @@
           selected, Math.max(0, candidates.length - 1));
         setSelected(nextSelected);
         setRows(fieldRows(stored.scene || {},
-          candidates[nextSelected] || {}, !candidates[nextSelected]));
+          candidates[nextSelected] || {}, true));
       } catch (_) {
         // The item may have been replaced by another operation.
       }
@@ -1415,6 +1413,7 @@
 
     const hasReviewChanges = Boolean(markOrganized)
       || coverChoice === "scraper"
+      || coverChoice === "none"
       || deleteTags.length > 0
       || deletePerformers.length > 0
       || deleteUrls.length > 0
@@ -1467,7 +1466,7 @@
       if (preview) {
         setRows(fieldRows(preview.scene || {},
           (preview.candidates || [])[nextIndex] || {},
-          !((preview.candidates || [])[nextIndex])));
+          true));
       }
     };
 
@@ -1688,6 +1687,9 @@
       if (coverChoice === "scraper" && !fields.includes("cover")) {
         fields.push("cover");
       }
+      if (coverChoice === "none" && !fields.includes("cover")) {
+        fields.push("cover");
+      }
       if (deleteTags.length && !fields.includes("tags")) fields.push("tags");
       if (deletePerformers.length && !fields.includes("performers")) {
         fields.push("performers");
@@ -1757,6 +1759,7 @@
               manual_values: manualValues,
               clear_tags: clearTags,
               clear_performers: clearPerformers,
+              clear_cover: coverChoice === "none",
             },
           },
         });
@@ -1789,7 +1792,7 @@
             ...prev,
             preview: { ...(prev.preview || {}), scene: data.scene },
           } : prev));
-          setRows(fieldRows(data.scene, candidate || {}, !candidate));
+          setRows(fieldRows(data.scene, candidate || {}, true));
           setCoverChoice("current");
           setDeleteTags([]);
           setDeletePerformers([]);

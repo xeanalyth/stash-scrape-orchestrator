@@ -613,9 +613,12 @@ def search_hint_candidates(title: str, scrapers: Sequence[Scraper],
 
 
 def supports_title(scraper: Scraper) -> bool:
-    # URL/fragment scrapers cannot run from a title. Require an explicit NAME
-    # capability; unknown/empty supported lists are treated as URL-only.
-    return "NAME" in scraper.supported
+    # The orchestrator runs title lookups through Stash's scrapeSingleScene,
+    # which needs a sceneByFragment implementation. A scraper that only has
+    # sceneByName/sceneByQueryFragment (many community XPath scrapers do) will
+    # receive a synthetic fragment with the literal "{url}" and fail. Keep
+    # those scrapers for URL matches only.
+    return "FRAGMENT" in scraper.supported
 
 
 def build_tiers(filename: Optional[str], url: Optional[str],
@@ -1225,10 +1228,10 @@ def run_tier(base_url: str, tier: str, candidates: Sequence[Candidate],
 
     def run(candidate: Candidate) -> List[Scored]:
         target_url = candidate.url or url
-        if not target_url and "NAME" not in candidate.scraper.supported:
+        if not target_url and "FRAGMENT" not in candidate.scraper.supported:
             return [Scored(
-                candidate, {}, 0.0, 0.0, ["needs a URL"], 0.0,
-                "skipped: scraper needs a URL")]
+                candidate, {}, 0.0, 0.0, ["needs a URL or fragment support"],
+                0.0, "skipped: scraper cannot scrape by title")]
         scenes, error, seconds = scrape_scene_results(
             base_url, candidate.scraper.id,
             "" if url_only else title, target_url, timeout)

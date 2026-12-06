@@ -2109,6 +2109,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         manual_studio = manual_values["studio"]
     clear_tags = bool(args.get("clear_tags"))
     clear_performers = bool(args.get("clear_performers"))
+    clear_cover = bool(args.get("clear_cover"))
     if extra_performers:
         fields.add("performers")
     if extra_tags:
@@ -2135,7 +2136,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         f"excluded_performers={sorted(excluded_performers)} "
         f"extra_performers={extra_performers} extra_tags={extra_tags} "
         f"extra_urls={extra_urls} manual_studio={manual_studio!r} "
-        f"manual_values={manual_values} "
+        f"manual_values={manual_values} clear_cover={clear_cover} "
         f"exclude_studio={exclude_studio} organized={bool(args.get('organized'))}"
     )
     if not scene_id or (
@@ -2275,13 +2276,18 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             f"apply scene={scene_id} urls: keeping={len(before)} {before} "
             f"adding={len(added)} {added} removing={len(removed)} {removed}"
         )
-    if "cover" in fields and scene.get("image"):
-        update["cover_image"] = scene["image"]
-        changes["cover_updated"] = True
-        image_text = str(scene["image"])
-        image_desc = ("<data-url %d chars>" % len(image_text)
-                      if image_text.startswith("data:") else image_text[:160])
-        log(f"apply scene={scene_id} cover: {image_desc}")
+    if "cover" in fields:
+        if clear_cover:
+            update["cover_image"] = None
+            changes["cover_removed"] = True
+            log(f"apply scene={scene_id} cover: cleared")
+        elif scene.get("image"):
+            update["cover_image"] = scene["image"]
+            changes["cover_updated"] = True
+            image_text = str(scene["image"])
+            image_desc = ("<data-url %d chars>" % len(image_text)
+                          if image_text.startswith("data:") else image_text[:160])
+            log(f"apply scene={scene_id} cover: {image_desc}")
     if args.get("organized"):
         update["organized"] = True
         changes["organized"] = True

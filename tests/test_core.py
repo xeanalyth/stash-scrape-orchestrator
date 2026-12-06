@@ -45,6 +45,31 @@ class NameTests(unittest.TestCase):
         self.assertEqual(core.space_camel_case("MILF"), "MILF")
 
 
+class SupportedScrapeTests(unittest.TestCase):
+    def test_title_scraping_requires_fragment(self):
+        self.assertTrue(core.supports_title(
+            core.Scraper("a", "A", [], ["FRAGMENT", "NAME", "URL"])))
+        self.assertFalse(core.supports_title(
+            core.Scraper("b", "B", [], ["NAME", "URL"])))
+        self.assertFalse(core.supports_title(
+            core.Scraper("c", "C", [], [])))
+
+
+class RunTierSupportTests(unittest.TestCase):
+    def test_name_only_scraper_is_skipped_without_url(self):
+        from unittest import mock
+        candidate = core.Candidate(
+            core.Scraper("nameonly", "Name Only", [], ["NAME", "URL"]),
+            "fallback", "test")
+        with mock.patch.object(core, "scrape_scene_results") as scrape:
+            scored = core.run_tier(
+                "http://stash", "fallback", [candidate], "Title", None,
+                10, 1)
+        scrape.assert_not_called()
+        self.assertEqual(len(scored), 1)
+        self.assertIn("cannot scrape by title", scored[0].error)
+
+
 class ResolveEntryTests(unittest.TestCase):
     def test_exact_id_wins_over_case_collision(self):
         scrapers = [
