@@ -303,7 +303,12 @@ def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -
         "studio": scene.get("studio"),
         "performers": performers,
         "tags": tags,
-        "image": scene.get("image") or "",
+        "image": (
+            str(scene.get("image") or "")
+            if str(scene.get("image") or "").startswith(("http://", "https://"))
+            and len(str(scene.get("image") or "")) <= 2048
+            else ""
+        ),
         "stash_ids": scene.get("stash_ids") or [],
         "organized": bool(scene.get("organized")),
     }
@@ -1735,7 +1740,10 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     if "cover" in fields and scene.get("image"):
         update["cover_image"] = scene["image"]
         changes["cover_updated"] = True
-        log(f"apply scene={scene_id} cover: {scene['image']}")
+        image_text = str(scene["image"])
+        image_desc = ("<data-url %d chars>" % len(image_text)
+                      if image_text.startswith("data:") else image_text[:160])
+        log(f"apply scene={scene_id} cover: {image_desc}")
     if args.get("organized"):
         update["organized"] = True
         changes["organized"] = True
