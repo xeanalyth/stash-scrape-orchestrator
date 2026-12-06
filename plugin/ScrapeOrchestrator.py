@@ -13,6 +13,7 @@ scrapers, and applying uses ``sceneUpdate`` so normal Stash hooks run.
 
 from __future__ import annotations
 
+import html as _html
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import signal
 import sys
 import time
 import traceback
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -42,6 +44,9 @@ QUEUE_PATH = Path(os.environ.get(
 HISTORY_PATH = Path(os.environ.get(
     "SCRAPE_ORCHESTRATOR_HISTORY", HERE / "apply-history.jsonl"))
 _CONFIG_WARNED = False
+
+# Synthetic source used when a pasted URL has no matching Stash scraper.
+GENERIC_SCRAPER = core.Scraper("generic-url", "Generic URL", [], ["URL"])
 
 
 class GracefulStop(Exception):
@@ -326,6 +331,7 @@ def compact_scene(scene: Dict[str, Any], scored: Optional[core.Scored] = None) -
             "source_url": scored.candidate.url or "",
             "result_index": scored.candidate.result_index,
             "result_url": scored.candidate.result_url or "",
+            "generic": scored.candidate.scraper.id == "generic-url",
             "url_match": bool(scored.candidate.url),
         })
     return data
@@ -436,6 +442,129 @@ def annotate_candidate(base_url: str, candidate: Dict[str, Any],
     ]
 
 
+def _meta_value(markup: str, *names: str) -> str:
+    for name in names:
+        for attr in ("property", "name", "itemprop"):
+            patterns = (
+                rf'<meta\b[^>]*{attr}=["\']{re.escape(name)}["\'][^>]*'
+                r'content=["\']([^"\']*)["\']',
+                rf'<meta\b[^>]*content=["\']([^"\']*)["\'][^>]*'
+                rf'{attr}=["\']{re.escape(name)}["\']',
+            )
+            for pattern in patterns:
+                match = re.search(pattern, markup or "", re.I | re.S)
+                if match and match.group(1).strip():
+                    return _html.unescape(match.group(1)).strip()
+    return ""
+
+
+def _json_ld_video(markup: str) -> Dict[str, Any]:
+    for raw in re.findall(
+            r'<script\b[^>]*type=["\']application/ld\+json["\'][^>]*>'
+            r'(.*?)</script>', markup or "", re.S | re.I):
+        try:
+            data = json.loads(_html.unescape(raw).strip())
+        except (ValueError, TypeError):
+            continue
+        items = data if isinstance(data, list) else [data]
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
+            items = data["@graph"]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("@type") or "").casefold()
+            if kind in ("videoobject", "movie", "tvepisode", "clip"):
+                return item
+    return {}
+
+
+def _iso_date(value: Any) -> str:
+    match = re.search(r"(\d{4}-\d{2}-\d{2})", str(value or ""))
+    return match.group(1) if match else ""
+
+
+def generic_scene(url: str, timeout: float) -> Dict[str, Any]:
+    """Best-effort scene fragment from an arbitrary HTML page.
+
+    Used only when a user pastes a URL and no installed Stash scraper matches
+    its host.  It reads OpenGraph/Twitter meta tags, JSON-LD VideoObject and a
+    few obvious HTML elements; it does not try to bypass paywalls or players.
+    """
+    url = str(url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise core.OrchestratorError("generic URL parse needs an http(s) URL")
+    markup = core.http_text(url, timeout=timeout)
+    ld = _json_ld_video(markup)
+
+    title = _meta_value(markup, "og:title", "twitter:title")
+    if not title:
+        match = re.search(
+            r"<h1\b[^>]*>(.*?)</h1>", markup, re.S | re.I)
+        if match:
+            title = re.sub(r"<[^>]+>", " ", match.group(1))
+        title = _html.unescape(title or "").strip()
+    if not title:
+        match = re.search(r"<title\b[^>]*>(.*?)</title>", markup, re.S | re.I)
+        if match:
+            title = _html.unescape(re.sub(r"<[^>]+>", " ", match.group(1))).strip()
+    if not title:
+        title = str(ld.get("name") or "").strip()
+    title = " ".join(title.split())
+    site_name = _meta_value(markup, "og:site_name")
+    if title and site_name:
+        title = re.sub(
+            rf"\s*[-|–—]\s*{re.escape(site_name)}\s*$", "", title,
+            flags=re.I).strip()
+
+    image = _meta_value(markup, "og:image", "twitter:image")
+    if not image:
+        image = str(ld.get("thumbnailUrl") or ld.get("image") or "").strip()
+    if image:
+        image = urllib.parse.urljoin(url, _html.unescape(image))
+
+    details = _meta_value(
+        markup, "og:description", "twitter:description", "description")
+    if not details:
+        details = " ".join(str(ld.get("description") or "").split())
+
+    date = _iso_date(_meta_value(
+        markup, "video:release_date", "og:release_date", "datePublished"))
+    if not date:
+        date = _iso_date(ld.get("uploadDate") or ld.get("datePublished"))
+
+    studio_name = site_name
+    if not studio_name:
+        publisher = ld.get("publisher") or ld.get("productionCompany") or {}
+        if isinstance(publisher, dict):
+            studio_name = str(publisher.get("name") or "").strip()
+    performers = []
+    actors = ld.get("actor") or ld.get("actors") or []
+    if isinstance(actors, dict):
+        actors = [actors]
+    for actor in actors if isinstance(actors, list) else []:
+        if isinstance(actor, dict):
+            name = " ".join(str(actor.get("name") or "").split())
+        else:
+            name = " ".join(str(actor or "").split())
+        if name:
+            performers.append({"name": name})
+
+    scene: Dict[str, Any] = {"urls": [url]}
+    for key, value in (
+            ("title", title), ("details", details), ("date", date),
+            ("image", image)):
+        if value:
+            scene[key] = value
+    if studio_name:
+        scene["studio"] = {"name": " ".join(str(studio_name).split())}
+    if performers:
+        scene["performers"] = performers
+    if not scene.get("title") and not scene.get("image"):
+        raise core.OrchestratorError(
+            "generic URL parse found no usable metadata")
+    return scene
+
+
 def preview_scene(base_url: str, current: Dict[str, Any],
                   config: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     orchestrator = config.get("orchestrator") or {}
@@ -535,6 +664,23 @@ def preview_scene(base_url: str, current: Dict[str, Any],
                 stopped_tier = tier_name
                 break
 
+    if url_only and url and not any(item.scene for item in all_scored):
+        # No installed scraper recognised this URL: fall back to a simple
+        # HTML parse so the pasted link can still produce a candidate.
+        try:
+            generic = generic_scene(url, timeout)
+        except Exception as exc:
+            log(f"generic URL parse failed for {url}: {exc}")
+            generic = {}
+        if generic:
+            generic_candidate = core.Candidate(
+                GENERIC_SCRAPER, "source", "generic HTML parse",
+                url=url, result_index=0, result_url=url)
+            all_scored.append(core.Scored(
+                generic_candidate, generic, 1.0, 1.0,
+                ["generic HTML parse"], 0.0))
+            log(f"generic URL parse ok scene={scene_id} url={url}")
+
     apply_config = config.get("apply") or {}
     match_cache: Dict[tuple, Any] = {}
     provisional = []
@@ -574,6 +720,25 @@ def preview_scene(base_url: str, current: Dict[str, Any],
     hidden_weak = len(provisional) - len(candidates)
     if hidden_weak:
         log(f"preview scene={scene_id} hid {hidden_weak} weak candidate(s)")
+    scraper_stats: Dict[str, Dict[str, Any]] = {}
+    for item in all_scored:
+        stats = scraper_stats.setdefault(
+            item.candidate.scraper.id, {
+                "scraper": item.candidate.scraper.id,
+                "name": item.candidate.scraper.name,
+                "tier": item.candidate.tier,
+                "results": 0,
+                "best_score": 0.0,
+                "seconds": 0.0,
+                "error": "",
+            })
+        stats["tier"] = item.candidate.tier
+        stats["seconds"] = round(item.seconds, 3)
+        if item.scene:
+            stats["results"] += 1
+            stats["best_score"] = max(stats["best_score"], item.score)
+        elif item.error and not stats["error"]:
+            stats["error"] = item.error
     return {
         "scene": compact_scene(current),
         "source_title": title,
@@ -583,6 +748,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "candidates": candidates,
         "hidden_weak": hidden_weak,
         "tried_scrapers": sorted(attempted | skip_scrapers),
+        "scrapers": list(scraper_stats.values()),
         "stopped_tier": stopped_tier,
         "deepened": deepen,
         "ignore_existing_urls": ignore_existing_urls,
@@ -704,6 +870,24 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             deep_args["ignore_existing_urls"] = True
         deep_args["filename_only"] = False
     fresh = preview_scene(base_url, current, config, deep_args)
+    pass_id = str(args.get("_job_key") or f"pass-{int(time.time() * 1000)}")
+    pass_kind = ("deep-url" if search_url
+                 else "deep-search" if search_title else "dig")
+
+    def pass_entry(candidate_count: int) -> Dict[str, Any]:
+        return {
+            "id": pass_id,
+            "ts": _now(),
+            "kind": pass_kind,
+            "status": "done",
+            "search_title": search_title or fresh.get("source_title") or "",
+            "search_url": search_url,
+            "scrapers": fresh.get("scrapers") or [],
+            "tried_scrapers": fresh.get("tried_scrapers") or [],
+            "candidates": candidate_count,
+            "url_only": bool(search_url),
+            "replaced": bool(search_url),
+        }
 
     if custom_search:
         candidates = fresh.get("candidates") or []
@@ -723,6 +907,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             "search_title": search_title,
             "search_url": search_url,
         })
+        append_history(out, pass_entry(len(candidates)))
         item["preview"] = out
         if item.get("status") in ("no_match", "error") and candidates:
             item["status"] = "pending"
@@ -784,6 +969,7 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         # the scene's current metadata instead of resetting it.
         "filename_only": False,
     })
+    append_history(out, pass_entry(len(merged)))
     item["preview"] = out
     if item.get("status") in ("no_match", "error") and merged:
         item["status"] = "pending"
@@ -1004,6 +1190,19 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
                 current = get_scene(base_url, scene_id, timeout)
                 pv = preview_scene(base_url, current, config, args)
                 candidates = pv.get("candidates") or []
+                append_history(pv, {
+                    "id": f"scan-{scene_id}-{int(time.time() * 1000)}",
+                    "ts": _now(),
+                    "kind": "scan",
+                    "status": "done",
+                    "search_title": pv.get("source_title") or "",
+                    "search_url": pv.get("source_url") or "",
+                    "scrapers": pv.get("scrapers") or [],
+                    "tried_scrapers": pv.get("tried_scrapers") or [],
+                    "candidates": len(candidates),
+                    "url_only": bool(pv.get("url_only")),
+                    "filename_only": bool(pv.get("filename_only")),
+                })
                 state["items"][scene_id] = {
                     "id": scene_id,
                     "title": current.get("title") or "",
@@ -1109,6 +1308,17 @@ def save_queue(data: Dict[str, Any]) -> None:
     with tmp.open("w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False)
     tmp.replace(QUEUE_PATH)
+
+
+def append_history(preview: Dict[str, Any], entry: Dict[str, Any],
+                   limit: int = 25) -> None:
+    """Append a scraper-pass record, replacing an entry with the same id."""
+    history = [
+        item for item in (preview.get("history") or [])
+        if str(item.get("id")) != str(entry.get("id"))
+    ]
+    history.append(entry)
+    preview["history"] = history[-limit:]
 
 
 def note_deep_request(scene_id: str, entry: Dict[str, Any]) -> None:
@@ -1259,7 +1469,9 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                         "total": result.get("total"),
                     }
                 elif job.get("type") == "deepen":
-                    result = deepen(connection, job.get("payload") or {})
+                    payload = dict(job.get("payload") or {})
+                    payload["_job_key"] = job.get("key")
+                    result = deepen(connection, payload)
                     job["changes"] = {
                         "added": result.get("added") or [],
                         "candidates": result.get("candidates") or 0,
@@ -1709,10 +1921,15 @@ def candidate_image(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[st
         "timeout_seconds", 45))
     result_index = int(args.get("result_index") or 0)
     result_url = args.get("result_url")
-    scenes, error, _ = core.scrape_scene_results(
-        base_url, scraper_id, "" if url_only else title, url, timeout,
-        include_image=True)
-    scene = core.choose_scene(scenes, result_index, result_url)
+    generic = bool(args.get("generic")) or scraper_id == "generic-url"
+    if generic:
+        scene = generic_scene(str(url or ""), timeout)
+        error = ""
+    else:
+        scenes, error, _ = core.scrape_scene_results(
+            base_url, scraper_id, "" if url_only else title, url, timeout,
+            include_image=True)
+        scene = core.choose_scene(scenes, result_index, result_url)
     if not scene:
         raise core.OrchestratorError(
             f"scraper {scraper_id} returned no image: {error or 'empty'}")
@@ -1860,10 +2077,15 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     log(f"apply scrape scene={scene_id} scraper={scraper_id} url={url or '-'}")
     result_index = int(args.get("result_index") or 0)
     result_url = args.get("result_url")
-    scenes, error, _ = core.scrape_scene_results(
-        base_url, scraper_id, "" if url_only else title, url, timeout,
-        include_image=True)
-    scene = core.choose_scene(scenes, result_index, result_url)
+    generic = bool(args.get("generic")) or scraper_id == "generic-url"
+    if generic:
+        scene = generic_scene(str(url or ""), timeout)
+        error = ""
+    else:
+        scenes, error, _ = core.scrape_scene_results(
+            base_url, scraper_id, "" if url_only else title, url, timeout,
+            include_image=True)
+        scene = core.choose_scene(scenes, result_index, result_url)
     if not scene:
         raise core.OrchestratorError(
             f"scraper {scraper_id} returned no result: {error or 'empty'}")

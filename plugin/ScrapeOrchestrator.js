@@ -357,6 +357,24 @@
     );
   }
 
+  function DuckSearchButton({ query }) {
+    const text = String(query || "").trim();
+    if (!text) return null;
+    const href = `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
+    return h("button", {
+      type: "button",
+      title: `Search DuckDuckGo for "${text}"`,
+      onClick: () => window.open(href, "_blank", "noopener,noreferrer"),
+      style: {
+        ...S.button,
+        padding: "3px 8px",
+        fontSize: "11px",
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+      },
+    }, "DuckDuckGo");
+  }
+
   function DiffTable({ rows, setRows }) {
     if (!rows.length) {
       return h("div", { style: S.muted }, "No changed fields in this result.");
@@ -458,6 +476,7 @@
           result_index: candidate.result_index || 0,
           result_url: candidate.result_url || "",
           url_only: Boolean(preview && preview.url_only),
+          generic: Boolean(candidate.generic),
           fields,
           organized: markOrganized,
         });
@@ -687,6 +706,7 @@
           result_index: candidate.result_index || 0,
           result_url: candidate.result_url || "",
           url_only: Boolean(preview && preview.url_only),
+          generic: Boolean(candidate.generic),
         }).then((data) => {
           if (cancelled) return;
           const src = data && data.image;
@@ -792,6 +812,7 @@
           result_index: candidate.result_index || 0,
           result_url: candidate.result_url || "",
           url_only: Boolean(preview && preview.url_only),
+          generic: Boolean(candidate.generic),
           fields,
           organized: markOrganized,
         });
@@ -1039,6 +1060,8 @@
     const [deleteTags, setDeleteTags] = React.useState([]);
     const [deleteUrls, setDeleteUrls] = React.useState([]);
     const imageCache = React.useRef({});
+    const pendingDeepenRef = React.useRef(null);
+    const pendingDeepenActiveRef = React.useRef(false);
 
     React.useEffect(() => {
       try {
@@ -1209,6 +1232,97 @@
       }
     };
 
+    const historyKindLabel = (kind) => ({
+      scan: "Scan",
+      dig: "Dig deeper",
+      search: "Deep search",
+      url: "URL deep search",
+      "deep-search": "Deep search",
+      "deep-url": "URL deep search",
+    }[kind] || kind || "Pass");
+    const historyEntries = (() => {
+      const byId = new Map();
+      ((preview && preview.deep_requests) || []).forEach((note, index) => {
+        const key = String(note.id || note.ts || `note-${index}`);
+        byId.set(key, { ...note });
+      });
+      ((preview && preview.history) || []).forEach((pass, index) => {
+        const key = String(pass.id || pass.ts || `pass-${index}`);
+        byId.set(key, { ...(byId.get(key) || {}), ...pass });
+      });
+      return Array.from(byId.values()).sort((left, right) =>
+        String(right.ts || "").localeCompare(String(left.ts || "")));
+    })();
+    const historyBlock = h("div", {
+      style: {
+        marginTop: "18px", paddingTop: "14px",
+        borderTop: `1px solid ${COLORS.line}`,
+      },
+    },
+      h("div", { style: { fontWeight: 700, marginBottom: "8px" } },
+        "Scraper history"),
+      historyEntries.length === 0
+        ? h("div", { style: S.muted }, "No scraper passes recorded yet.")
+        : historyEntries.map((entry, index) => h("details", {
+            key: entry.id || entry.ts || index,
+            open: index === 0,
+            style: {
+              border: `1px solid ${COLORS.line}`, borderRadius: "8px",
+              padding: "8px 10px", marginBottom: "6px",
+              background: COLORS.panel,
+            },
+          },
+            h("summary", { style: { cursor: "pointer", fontWeight: 600 } },
+              `${entry.ts || ""} · ${historyKindLabel(entry.kind)}`
+                + ` · ${entry.status || "done"}`
+                + ` · ${entry.candidates || 0} candidate(s)`,
+              entry.search_title ? ` · ${entry.search_title}` : ""),
+            h("div", { style: { marginTop: "6px", fontSize: "12px",
+              overflowWrap: "anywhere" } },
+              entry.search_title && h("div", null,
+                "Searched for: ", entry.search_title),
+              entry.search_url && h("div", null,
+                "Source URL: ", h("a", {
+                  href: entry.search_url, target: "_blank",
+                  rel: "noopener noreferrer",
+                  style: { color: COLORS.accent },
+                }, entry.search_url)),
+              entry.kind === "deep-url" && h("div", { style: S.muted },
+                "Previous scraper results were replaced by this URL pass."),
+              ((entry.scrapers || []).length > 0)
+                ? h("div", { style: { marginTop: "6px" } },
+                    (entry.scrapers || []).map((scraper) => h("div", {
+                      key: scraper.scraper || scraper.name,
+                      style: { marginTop: "3px", ...S.muted },
+                    },
+                      `${scraper.scraper || scraper.name}`
+                        + (scraper.name && scraper.name !== scraper.scraper
+                          ? ` (${scraper.name})` : "")
+                        + (scraper.tier ? ` · ${scraper.tier}` : "")
+                        + ` · ${scraper.results || 0} result(s)`
+                        + (scraper.best_score
+                          ? ` · best ${Number(scraper.best_score).toFixed(3)}`
+                          : "")
+                        + (scraper.error ? ` · ${scraper.error}` : ""))))
+                : h("div", { style: { ...S.muted, marginTop: "6px" } },
+                    "No per-scraper details recorded for this pass.")))));
+    React.useEffect(() => {
+      const sceneId = pendingDeepenRef.current;
+      if (!sceneId) return;
+      const active = applyJobs.some((job) => job.type === "deepen"
+        && String(job.sceneId) === sceneId
+        && (job.status === "queued" || job.status === "applying"));
+      if (active) {
+        pendingDeepenActiveRef.current = true;
+        return;
+      }
+      if (!pendingDeepenActiveRef.current) return;
+      pendingDeepenActiveRef.current = false;
+      pendingDeepenRef.current = null;
+      reloadReview(sceneId);
+      refresh();
+    }, [applyJobs.map((job) => `${job.key}:${job.status}`).join(",")]);
+
     const hasReviewChanges = Boolean(markOrganized)
       || coverChoice === "scraper"
       || deleteTags.length > 0
@@ -1239,6 +1353,7 @@
         result_index: candidate.result_index || 0,
         result_url: candidate.result_url || "",
         url_only: Boolean(preview && preview.url_only),
+        generic: Boolean(candidate.generic),
       }).then((data) => {
         if (cancelled) return;
         const src = data && data.image;
@@ -1489,6 +1604,7 @@
               result_index: targetCandidate.result_index || 0,
               result_url: targetCandidate.result_url || "",
               url_only: Boolean(targetPreview && targetPreview.url_only),
+              generic: Boolean(targetCandidate.generic),
               fields,
               organized: markOrganized,
               excluded_performers: excludedPerformers,
@@ -1597,6 +1713,8 @@
             },
           },
         });
+        pendingDeepenRef.current = String(item.id);
+        pendingDeepenActiveRef.current = false;
         await refresh();
         await reloadReview(item.id);
         startQueue();
@@ -1967,7 +2085,8 @@
           },
         },
           h("div", { style: { fontWeight: 700, display: "flex",
-            alignItems: "center", gap: "8px", minWidth: 0 } },
+            alignItems: "center", gap: "8px", minWidth: 0,
+            flexWrap: "wrap" } },
             item
               ? h("span", {
                   role: "button",
@@ -1988,6 +2107,9 @@
                   },
                 }, item.file || item.title || `scene ${item.id}`)
               : "Review Results",
+            item && h(DuckSearchButton, {
+              query: item.file || item.title || `scene ${item.id}`,
+            }),
             copiedFilename && h("span", {
               style: { ...S.muted, fontSize: "11px", fontWeight: 400 },
             }, "Copied")),
@@ -2049,7 +2171,13 @@
                           h("div", { style: { display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" } },
                             h("span", { style: { color: COLORS.accent, fontWeight: 700 } }, Number(candidate.score || 0).toFixed(3)),
                             h("span", { style: S.muted }, candidate.scraper)),
-                          candidate.title && h("div", { style: { fontWeight: 600, marginTop: "6px" } }, candidate.title),
+                          candidate.title && h("div", {
+                            style: { display: "flex", alignItems: "center",
+                              gap: "8px", marginTop: "6px", flexWrap: "wrap" },
+                          },
+                            h("span", { style: { fontWeight: 600 } },
+                              candidate.title),
+                            h(DuckSearchButton, { query: candidate.title })),
                           h("div", { style: { ...S.muted, marginTop: "4px" } },
                             [candidate.date, candidate.studio && candidate.studio.name].filter(Boolean).join(" · ")),
                           candidate.details && h("div", { style: { marginTop: "6px", maxHeight: "110px", overflow: "auto" } }, candidate.details),
@@ -2194,34 +2322,6 @@
                             style: { ...S.muted, marginTop: "12px" },
                           }, "No scraper result — use Dig deeper or a Deep search below, "
                             + "or clear the current metadata and scan again."),
-                          (preview.deep_requests || []).length > 0 && h("div", {
-                            style: {
-                              marginTop: "12px", padding: "8px 10px",
-                              borderRadius: "8px", border: `1px solid ${COLORS.line}`,
-                              background: COLORS.panel, maxHeight: "150px",
-                              overflow: "auto",
-                            },
-                          },
-                            h("div", { style: { fontWeight: 600, marginBottom: "6px" } },
-                              "Deeper requests"),
-                            (preview.deep_requests || []).slice().reverse().map(
-                              (entry, noteIndex) => h("div", {
-                                key: `${entry.id || entry.ts || noteIndex}`,
-                                style: {
-                                  ...S.muted, fontSize: "12px", marginTop: "4px",
-                                  overflowWrap: "anywhere",
-                                },
-                              },
-                                `${entry.ts || ""} · ${entry.status || ""}`,
-                                entry.search_title
-                                  ? ` · ${entry.search_title}` : "",
-                                entry.search_url ? " · " : "",
-                                entry.search_url && h("a", {
-                                  href: entry.search_url,
-                                  target: "_blank",
-                                  rel: "noopener noreferrer",
-                                  style: { color: COLORS.accent },
-                                }, entry.search_url)))),
                           h("div", {
                             style: { display: "flex", gap: "8px",
                               flexWrap: "wrap", alignItems: "center",
@@ -2309,7 +2409,9 @@
                                   : !candidate ? "No result"
                                   : isLastItem
                                     ? "Apply & Previous"
-                                    : "Apply selected & next"))))))
+                                    : "Apply selected & next"))))),
+                        h("div", { style: { gridColumn: "1 / -1" } },
+                          historyBlock))
                   : h("div", { style: S.muted }, "Loading preview…")))),
       deleteOpen && h("div", {
         style: S.overlay,

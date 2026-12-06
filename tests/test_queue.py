@@ -148,6 +148,89 @@ class DeepRequestNoteTests(unittest.TestCase):
         self.assertEqual(note["candidates"], 3)
 
 
+class GenericUrlTests(unittest.TestCase):
+    def test_generic_scene_parses_open_graph(self):
+        from unittest import mock
+        html = """
+        <html><head>
+        <meta property="og:title" content="Example Video - ExampleSite">
+        <meta property="og:site_name" content="ExampleSite">
+        <meta property="og:image" content="/preview.jpg">
+        <meta name="description" content="A description">
+        <meta property="video:release_date" content="2024-05-06T12:00:00Z">
+        <script type="application/ld+json">
+        {"@type":"VideoObject","actor":[{"@type":"Person","name":"Jane Doe"}]}
+        </script>
+        </head></html>
+        """
+        with mock.patch.object(plugin.core, "http_text", return_value=html):
+            scene = plugin.generic_scene("https://example.com/v/1", 10)
+        self.assertEqual(scene["title"], "Example Video")
+        self.assertEqual(scene["image"], "https://example.com/preview.jpg")
+        self.assertEqual(scene["details"], "A description")
+        self.assertEqual(scene["date"], "2024-05-06")
+        self.assertEqual(scene["studio"], {"name": "ExampleSite"})
+        self.assertEqual(scene["performers"], [{"name": "Jane Doe"}])
+
+    def test_preview_falls_back_to_generic_when_no_scraper_matches(self):
+        from unittest import mock
+        current = {"id": "42", "title": "old", "urls": [],
+                   "files": [{"path": "/media/old.mp4"}]}
+        html = '<meta property="og:title" content="Generic Title">'
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin.core, "list_scrapers", return_value=[]), \
+                mock.patch.object(plugin.core, "build_tiers", return_value=[]), \
+                mock.patch.object(plugin.core, "http_text", return_value=html):
+            preview = plugin.preview_scene("http://stash", current, {}, {
+                "search_url": "https://example.com/v/1",
+                "url_only": True,
+                "deepen": True,
+                "ignore_existing_urls": True,
+            })
+        candidate = preview["candidates"][0]
+        self.assertEqual(candidate["scraper"], "generic-url")
+        self.assertTrue(candidate["generic"])
+        self.assertEqual(candidate["title"], "Generic Title")
+
+
+class UrlDeepSearchHistoryTests(unittest.TestCase):
+    def test_url_deep_search_replaces_candidates_and_records_history(self):
+        from unittest import mock
+        stored = {
+            "scene": {"id": "42"},
+            "candidates": [{"scraper": "old", "title": "old result"}],
+            "tried_scrapers": ["old"],
+            "deepened": 0,
+        }
+        fresh = {
+            "candidates": [{"scraper": "new", "title": "new result",
+                            "score": 1.0}],
+            "tried_scrapers": ["new"],
+            "scrapers": [{"scraper": "new", "results": 1,
+                          "best_score": 1.0}],
+            "url_only": True,
+        }
+        state = {"items": {"42": {"status": "pending", "preview": stored}}}
+        with mock.patch.object(plugin, "load_scan_state", return_value=state), \
+                mock.patch.object(plugin, "save_scan_state"), \
+                mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin.core, "list_scrapers", return_value=[]), \
+                mock.patch.object(plugin, "get_scene", return_value={"id": "42"}), \
+                mock.patch.object(plugin, "add_scene_url"), \
+                mock.patch.object(plugin, "preview_scene", return_value=fresh):
+            result = plugin.deepen({}, {
+                "scene_id": "42", "search_url": "https://example.com/v/1",
+                "_job_key": "job-1",
+            })
+        preview = result["preview"]
+        self.assertEqual([c["scraper"] for c in preview["candidates"]], ["new"])
+        entry = preview["history"][-1]
+        self.assertEqual(entry["id"], "job-1")
+        self.assertEqual(entry["kind"], "deep-url")
+        self.assertEqual(entry["search_url"], "https://example.com/v/1")
+        self.assertEqual(entry["scrapers"][0]["scraper"], "new")
+
+
 class ClearCurrentTests(unittest.TestCase):
     def test_clear_keeps_local_urls_and_hashes(self):
         from unittest import mock
