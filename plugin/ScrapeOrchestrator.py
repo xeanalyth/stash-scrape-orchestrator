@@ -1111,6 +1111,36 @@ def save_queue(data: Dict[str, Any]) -> None:
     tmp.replace(QUEUE_PATH)
 
 
+def note_deep_request(scene_id: str, entry: Dict[str, Any]) -> None:
+    """Append a deeper-search note to a scene's stored review record."""
+    scene_id = str(scene_id or "")
+    if not scene_id:
+        return
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    if not item or not isinstance(item.get("preview"), dict):
+        return
+    notes = item["preview"].setdefault("deep_requests", [])
+    notes.append(entry)
+    del notes[:-25]
+    save_scan_state(state)
+
+
+def update_deep_request(scene_id: str, request_id: Any,
+                        updates: Dict[str, Any]) -> None:
+    scene_id = str(scene_id or "")
+    if not scene_id or not request_id:
+        return
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    notes = ((item or {}).get("preview") or {}).get("deep_requests") or []
+    for entry in reversed(notes):
+        if str(entry.get("id")) == str(request_id):
+            entry.update(updates)
+            save_scan_state(state)
+            return
+
+
 def queue_enqueue(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     job = dict(args.get("job") or {})
     job_type = str(job.get("type") or "")
@@ -1137,6 +1167,20 @@ def queue_enqueue(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
     })
     jobs.append(job)
     save_queue(data)
+    if job_type == "deepen":
+        payload = job.get("payload") or {}
+        search_url = str(payload.get("search_url") or "")
+        search_title = str(payload.get("search_title") or "")
+        note_deep_request(scene_id, {
+            "id": job["key"],
+            "ts": job["queued_at"],
+            "status": "queued",
+            "kind": "url" if search_url else (
+                "search" if search_title else "dig"),
+            "search_title": search_title,
+            "search_url": search_url,
+            "label": job["label"],
+        })
     log(f"queue enqueue {job_type} scene={scene_id} key={job['key']}")
     return {"job": job}
 
@@ -1179,6 +1223,11 @@ def queue_retry(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
             job["error"] = ""
             job["finished_at"] = ""
             save_queue(data)
+            if job.get("type") == "deepen":
+                update_deep_request(
+                    str(job.get("sceneId") or ""), job.get("key"), {
+                        "status": "queued", "error": "", "finished_at": "",
+                    })
             return {"job": job}
     raise core.OrchestratorError(f"queue job {key} not found")
 
@@ -1215,6 +1264,13 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                         "added": result.get("added") or [],
                         "candidates": result.get("candidates") or 0,
                     }
+                    update_deep_request(
+                        str(job.get("sceneId") or ""), job.get("key"), {
+                            "status": "done",
+                            "finished_at": _now(),
+                            "added": result.get("added") or [],
+                            "candidates": result.get("candidates") or 0,
+                        })
                 else:
                     result = apply_selected(connection, job.get("payload") or {})
                     mark_scene_status(str(job.get("sceneId")), "applied")
@@ -1225,6 +1281,12 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 job["status"] = "error"
                 job["error"] = "interrupted"
                 job["finished_at"] = _now()
+                if job.get("type") == "deepen":
+                    update_deep_request(
+                        str(job.get("sceneId") or ""), job.get("key"), {
+                            "status": "error", "error": "interrupted",
+                            "finished_at": job["finished_at"],
+                        })
                 data = load_queue()
                 for current in data["jobs"]:
                     if current.get("key") == job.get("key"):
@@ -1235,6 +1297,12 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 job["status"] = "error"
                 job["error"] = f"{type(exc).__name__}: {exc}"
                 job["finished_at"] = _now()
+                if job.get("type") == "deepen":
+                    update_deep_request(
+                        str(job.get("sceneId") or ""), job.get("key"), {
+                            "status": "error", "error": job["error"],
+                            "finished_at": job["finished_at"],
+                        })
                 log(f"queue job {job.get('key')} failed: {exc}")
                 log(traceback.format_exc())
             data = load_queue()

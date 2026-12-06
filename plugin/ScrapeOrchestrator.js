@@ -1190,6 +1190,25 @@
       ? (candidate.source_url || (candidate.urls || [])[0] || preview.source_url)
       : preview && preview.source_url;
 
+    const reloadReview = async (sceneId) => {
+      try {
+        const data = await runOperation({
+          mode: "review_get", scene_id: String(sceneId),
+        });
+        if (!data) return;
+        setCurrent(data);
+        const stored = data.preview || {};
+        const candidates = stored.candidates || [];
+        const nextSelected = Math.min(
+          selected, Math.max(0, candidates.length - 1));
+        setSelected(nextSelected);
+        setRows(fieldRows(stored.scene || {},
+          candidates[nextSelected] || {}));
+      } catch (_) {
+        // The item may have been replaced by another operation.
+      }
+    };
+
     const hasReviewChanges = Boolean(markOrganized)
       || coverChoice === "scraper"
       || deleteTags.length > 0
@@ -1578,8 +1597,9 @@
             },
           },
         });
-        startQueue();
         await refresh();
+        await reloadReview(item.id);
+        startQueue();
       } catch (exc) {
         setError(String(exc && exc.message || exc));
       }
@@ -2174,6 +2194,34 @@
                             style: { ...S.muted, marginTop: "12px" },
                           }, "No scraper result — use Dig deeper or a Deep search below, "
                             + "or clear the current metadata and scan again."),
+                          (preview.deep_requests || []).length > 0 && h("div", {
+                            style: {
+                              marginTop: "12px", padding: "8px 10px",
+                              borderRadius: "8px", border: `1px solid ${COLORS.line}`,
+                              background: COLORS.panel, maxHeight: "150px",
+                              overflow: "auto",
+                            },
+                          },
+                            h("div", { style: { fontWeight: 600, marginBottom: "6px" } },
+                              "Deeper requests"),
+                            (preview.deep_requests || []).slice().reverse().map(
+                              (entry, noteIndex) => h("div", {
+                                key: `${entry.id || entry.ts || noteIndex}`,
+                                style: {
+                                  ...S.muted, fontSize: "12px", marginTop: "4px",
+                                  overflowWrap: "anywhere",
+                                },
+                              },
+                                `${entry.ts || ""} · ${entry.status || ""}`,
+                                entry.search_title
+                                  ? ` · ${entry.search_title}` : "",
+                                entry.search_url ? " · " : "",
+                                entry.search_url && h("a", {
+                                  href: entry.search_url,
+                                  target: "_blank",
+                                  rel: "noopener noreferrer",
+                                  style: { color: COLORS.accent },
+                                }, entry.search_url)))),
                           h("div", {
                             style: { display: "flex", gap: "8px",
                               flexWrap: "wrap", alignItems: "center",

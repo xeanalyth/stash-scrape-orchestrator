@@ -119,6 +119,35 @@ class UrlPreviewTests(unittest.TestCase):
         self.assertTrue(captured["url_only"])
 
 
+class DeepRequestNoteTests(unittest.TestCase):
+    def test_queued_deep_request_is_noted_on_review_record(self):
+        from unittest import mock
+        state = {"items": {"42": {"preview": {}}}}
+        with mock.patch.object(plugin, "load_scan_state", return_value=state), \
+                mock.patch.object(plugin, "save_scan_state"):
+            job = plugin.queue_enqueue({}, {"job": {
+                "type": "deepen", "sceneId": "42",
+                "payload": {"scene_id": "42",
+                            "search_url": "https://example.com/v/1"},
+            }})["job"]
+        notes = state["items"]["42"]["preview"]["deep_requests"]
+        self.assertEqual(notes[0]["id"], job["key"])
+        self.assertEqual(notes[0]["status"], "queued")
+        self.assertEqual(notes[0]["search_url"], "https://example.com/v/1")
+
+    def test_deep_request_status_can_be_updated(self):
+        from unittest import mock
+        state = {"items": {"42": {"preview": {"deep_requests": [
+            {"id": "job-1", "status": "queued"}]}}}}
+        with mock.patch.object(plugin, "load_scan_state", return_value=state), \
+                mock.patch.object(plugin, "save_scan_state"):
+            plugin.update_deep_request(
+                "42", "job-1", {"status": "done", "candidates": 3})
+        note = state["items"]["42"]["preview"]["deep_requests"][0]
+        self.assertEqual(note["status"], "done")
+        self.assertEqual(note["candidates"], 3)
+
+
 class ClearCurrentTests(unittest.TestCase):
     def test_clear_keeps_local_urls_and_hashes(self):
         from unittest import mock
