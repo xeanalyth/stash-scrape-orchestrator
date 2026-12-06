@@ -82,6 +82,39 @@ class UrlDeepenTests(unittest.TestCase):
         self.assertFalse(result["preview"]["filename_only"])
 
 
+class ClearCurrentTests(unittest.TestCase):
+    def test_clear_keeps_local_urls_and_hashes(self):
+        from unittest import mock
+        captured = {}
+
+        def fake_graphql(base_url, query, variables=None, timeout=60):
+            captured["input"] = (variables or {}).get("input") or {}
+            return {"data": {"sceneUpdate": {"id": "42"}}}
+
+        saved = {"id": "42", "title": "", "urls": ["http://jellyfin:8096/x"]}
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "scene_existing", return_value={
+                    "urls": ["http://jellyfin:8096/x",
+                             "https://www.pornhub.com/view_video.php?viewkey=1"],
+                }), \
+                mock.patch.object(plugin.core, "graphql",
+                                  side_effect=fake_graphql), \
+                mock.patch.object(plugin, "get_scene", return_value=saved), \
+                mock.patch.object(plugin, "load_scan_state", return_value={}), \
+                mock.patch.object(plugin, "save_scan_state"), \
+                mock.patch.object(plugin, "mark_scene_status"):
+            result = plugin.clear_current({}, {"scene_id": "42"})
+
+        update = captured["input"]
+        self.assertEqual(update["urls"], ["http://jellyfin:8096/x"])
+        self.assertEqual(update["title"], "")
+        self.assertEqual(update["performer_ids"], [])
+        self.assertEqual(update["tag_ids"], [])
+        self.assertEqual(update["stash_ids"], [])
+        self.assertIsNone(update["cover_image"])
+        self.assertEqual(result["kept_urls"], ["http://jellyfin:8096/x"])
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self):
         for name in ("queue.json", "state.json", "applied.json",

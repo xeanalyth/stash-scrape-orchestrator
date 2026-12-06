@@ -1273,6 +1273,78 @@ def apply_history(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
     return {"entries": entries[-limit:]}
 
 
+def clear_current(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove a scene's metadata but keep Jellyfin links and file data.
+
+    File fingerprints (oshash/phash), generated previews/screenshots, and play
+    stats are not part of ``sceneUpdate`` and are left untouched.  Local URLs
+    (Jellyfin/private links) are preserved; external source URLs are removed.
+    """
+    base_url = stash_graphql_url(connection)
+    scene_id = str(args.get("scene_id") or "")
+    if not scene_id:
+        raise core.OrchestratorError("scene_id is required")
+    config = core.load_config(CONFIG_PATH)
+    timeout = float((config.get("orchestrator") or {}).get(
+        "timeout_seconds", 45))
+    existing = scene_existing(base_url, scene_id, timeout)
+    kept_urls = [
+        value for value in existing["urls"] if core.is_local_url(value)
+    ]
+    update: Dict[str, Any] = {
+        "id": scene_id,
+        "title": "",
+        "code": "",
+        "details": "",
+        "director": "",
+        "date": None,
+        "production_date": None,
+        "rating100": None,
+        "organized": False,
+        "url": "",
+        "urls": kept_urls,
+        "studio_id": None,
+        "performer_ids": [],
+        "tag_ids": [],
+        "movies": [],
+        "groups": [],
+        "gallery_ids": [],
+        "cover_image": None,
+        "stash_ids": [],
+    }
+    mutation = """
+      mutation($input: SceneUpdateInput!) {
+        sceneUpdate(input: $input) { id }
+      }
+    """
+    result = core.graphql(
+        base_url, mutation, {"input": update}, timeout=timeout)
+    if result.get("errors"):
+        log(f"clear current scene={scene_id} FAILED "
+            f"errors={json.dumps(result['errors'])}")
+        raise core.OrchestratorError(
+            "clear current data failed: " + json.dumps(result["errors"]))
+    log(
+        f"cleared scene={scene_id} kept_urls={kept_urls} "
+        f"removed_urls={[u for u in existing['urls'] if u not in kept_urls]}"
+    )
+    saved = get_scene(base_url, scene_id, timeout)
+    state = load_scan_state()
+    item = (state.get("items") or {}).get(scene_id)
+    if item and item.get("preview"):
+        item["preview"]["scene"] = compact_scene(saved)
+        save_scan_state(state)
+    mark_scene_status(scene_id, "pending")
+    return {
+        "scene_id": scene_id,
+        "scene": compact_scene(saved),
+        "kept_urls": kept_urls,
+        "removed_urls": [
+            value for value in existing["urls"] if value not in kept_urls
+        ],
+    }
+
+
 def undo_apply(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     scene_id = str(args.get("scene_id") or "")
     if not scene_id:
@@ -2083,6 +2155,8 @@ def main() -> int:
             answer(output=candidate_image(connection, args))
         elif mode == "delete_scene":
             answer(output=delete_scene(connection, args))
+        elif mode == "clear_current":
+            answer(output=clear_current(connection, args))
         elif mode == "apply":
             result = apply_selected(connection, args)
             try:

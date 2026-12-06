@@ -956,6 +956,7 @@
     const [deleteGenerated, setDeleteGenerated] = React.useState(false);
     const [deleting, setDeleting] = React.useState(false);
     const [deleteError, setDeleteError] = React.useState("");
+    const [clearing, setClearing] = React.useState(false);
     const [searchTitle, setSearchTitle] = React.useState("");
     const [searchUrl, setSearchUrl] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
@@ -1421,6 +1422,42 @@
         await refresh();
       } catch (exc) {
         setError(String(exc && exc.message || exc));
+      }
+    };
+
+    const clearCurrentData = async () => {
+      if (!item) return;
+      if (!window.confirm(
+        "Clear all metadata from this scene?\n\n"
+        + "Title, code, details, director, date, studio, performers, tags, "
+        + "movies, groups, galleries, cover, rating, Stash IDs and external "
+        + "URLs are removed.\n\n"
+        + "Jellyfin links, oshash/phash fingerprints and generated previews "
+        + "are kept.")) {
+        return;
+      }
+      setClearing(true);
+      setError("");
+      try {
+        const data = await runOperation({
+          mode: "clear_current", scene_id: String(item.id),
+        });
+        if (data && data.scene) {
+          setCurrent((prev) => (prev ? {
+            ...prev,
+            preview: { ...(prev.preview || {}), scene: data.scene },
+          } : prev));
+          setRows(fieldRows(data.scene, candidate || {}));
+          setCoverChoice("current");
+          setDeleteTags([]);
+          setDeletePerformers([]);
+          setDeleteUrls([]);
+        }
+        await refresh();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      } finally {
+        setClearing(false);
       }
     };
 
@@ -2070,6 +2107,14 @@
                               }),
                               "Mark scene organized after apply"),
                             h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+                              h("button", {
+                                type: "button", style: dangerButton,
+                                disabled: clearing || Boolean(currentJob)
+                                  || Boolean(currentDeepenJob),
+                                title: "Remove scene metadata but keep Jellyfin "
+                                  + "links, fingerprints and generated previews",
+                                onClick: clearCurrentData,
+                              }, clearing ? "Clearing…" : "Clear current data"),
                               h("button", { type: "button", style: pageButton,
                                 onClick: ignoreItem }, "Ignore"),
                               h("button", {
