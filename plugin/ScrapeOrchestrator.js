@@ -368,7 +368,12 @@
     const parts = withoutExtension.split("_")
       .map((part) => part.trim()).filter(Boolean);
     const text = (parts.length ? parts : [withoutExtension])
-      .map((part) => `"${part.replace(/"/g, "")}"`).join(" ");
+      .map((part) => {
+        const cleaned = part.replace(/"/g, "");
+        const numeric = /^\d+(?:[.,]\d+)?$/.test(cleaned);
+        const singleWord = !/\s/.test(cleaned);
+        return numeric || singleWord ? cleaned : `"${cleaned}"`;
+      }).join(" ");
     const href = `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
     return h("button", {
       type: "button",
