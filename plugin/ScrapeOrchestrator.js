@@ -2097,7 +2097,7 @@
       }
       if (row.key === "performers") {
         const currentPeople = (preview.scene || {}).performers || [];
-        const proposed = candidate.performers || [];
+        const proposed = (candidate || {}).performers || [];
         const ids = new Set(proposed.map((p) => p.id).filter(Boolean).map(String));
         const names = new Set(proposed.map((p) => keyOf(p.matched_name || p.name)).filter(Boolean));
         if (!currentPeople.length) return h("span", { style: { ...S.muted } }, "—");
