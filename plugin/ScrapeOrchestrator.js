@@ -2130,7 +2130,8 @@
       }
       if (row.key === "tags") {
         const currentTags = (preview.scene || {}).tags || [];
-        const proposed = candidate.tag_matches || candidate.tags || [];
+        const proposed = (candidate || {}).tag_matches
+          || (candidate || {}).tags || [];
         const ids = new Set(proposed.map((t) => t.id).filter(Boolean).map(String));
         const names = new Set(proposed.map((t) => keyOf(t.matched_name || t.name)).filter(Boolean));
         if (!currentTags.length) return h("span", { style: { ...S.muted } }, "—");
