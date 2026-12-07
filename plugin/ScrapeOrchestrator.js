@@ -1098,6 +1098,8 @@
         return {};
       }
     });
+    const [view, setView] = React.useState(
+      () => (window.location.hash === "#completed" ? "completed" : "review"));
     const [searchTitle, setSearchTitle] = React.useState("");
     const [searchUrl, setSearchUrl] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
@@ -1140,6 +1142,22 @@
         // localStorage can be unavailable in private/sandboxed contexts.
       }
     }, [goneToItems]);
+
+    React.useEffect(() => {
+      const onHash = () => setView(
+        window.location.hash === "#completed" ? "completed" : "review");
+      window.addEventListener("hashchange", onHash);
+      return () => window.removeEventListener("hashchange", onHash);
+    }, []);
+
+    const switchView = (next) => {
+      setView(next);
+      try {
+        window.location.hash = next === "completed" ? "completed" : "";
+      } catch (_) {
+        // A sandboxed iframe may block hash changes.
+      }
+    };
 
     const refresh = async () => {
       try {
@@ -2428,7 +2446,34 @@
           onClick: resetAll,
         }, "Reset all")),
 
-      state && state.status !== "none" && h("section", { style: card },
+      h("div", {
+        style: {
+          display: "flex", gap: "6px", flexWrap: "wrap",
+          borderBottom: `1px solid ${COLORS.line}`,
+          paddingBottom: "8px", marginBottom: "14px",
+        },
+      },
+        h("button", {
+          type: "button",
+          style: {
+            ...pageButton,
+            borderColor: view === "review" ? COLORS.accent : COLORS.line,
+            color: view === "review" ? COLORS.accent : COLORS.text,
+          },
+          onClick: () => switchView("review"),
+        }, "Review"),
+        h("button", {
+          type: "button",
+          style: {
+            ...pageButton,
+            borderColor: view === "completed" ? COLORS.accent : COLORS.line,
+            color: view === "completed" ? COLORS.accent : COLORS.text,
+          },
+          onClick: () => switchView("completed"),
+        }, `Completed history${completedItems.length
+          ? ` (${completedItems.length})` : ""}`)),
+
+      view !== "completed" && state && state.status !== "none" && h("section", { style: card },
         h("div", { style: { display: "flex", gap: "14px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } },
           h("strong", null, `Scan: ${state.status}`),
           h("span", { style: S.muted }, `${state.scanned || 0} / ${state.total || 0} scanned`),
@@ -2455,7 +2500,7 @@
         h("div", { style: { height: "8px", background: COLORS.line, borderRadius: "4px", overflow: "hidden" } },
           h("div", { style: { height: "100%", width: `${progress * 100}%`, background: COLORS.accent } }))),
 
-      h("section", { style: card },
+      view !== "completed" && h("section", { style: card },
         h("div", {
           style: {
             display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -2952,7 +2997,7 @@
           job.status === "error" && h("div", {
             style: { flexBasis: "100%", color: COLORS.error },
           }, job.error)))),
-      completedItems.length > 0 && h("section", { style: card },
+      view === "completed" && h("section", { style: card },
         h("div", {
           style: {
             display: "flex", justifyContent: "space-between",
@@ -3043,7 +3088,7 @@
             style: { ...pageButton, padding: "3px 8px" },
             onClick: () => restoreCompleted(entry.id),
           }, "Review again")))),
-      h("section", { style: card },
+      view !== "completed" && h("section", { style: card },
         h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Scan folder"),
         h("div", { style: { display: "flex", gap: "14px", alignItems: "end", flexWrap: "wrap" } },
           h("label", null, "Scope",
