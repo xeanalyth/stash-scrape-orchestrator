@@ -1562,9 +1562,12 @@
         goToIndex(pos);
         window.scrollTo({ top: 0, behavior: "smooth" });
         if (job.type === "deepen") {
-          setGoneToItems((prev) => ({ ...prev, [job.key]: true }));
+          setGoneToItems((prev) => ({ ...prev, [job.key]: "item" }));
         }
       } else {
+        if (job.type === "deepen") {
+          setGoneToItems((prev) => ({ ...prev, [job.key]: "missing" }));
+        }
         setError(`Scene ${job.sceneId} is no longer in the review list.`);
       }
     };
@@ -2914,7 +2917,8 @@
               textDecoration: "underline",
             },
           }, job.type === "deepen" && goneToItems[job.key]
-            ? "Gone to Item" : "Go to item"),
+            ? (goneToItems[job.key] === "missing" ? "Gone" : "Gone to Item")
+            : "Go to item"),
           job.status === "error" && h("a", {
             href: "#",
             onClick: async (e) => {
