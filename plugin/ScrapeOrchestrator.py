@@ -1772,7 +1772,11 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
             state["stop_requested_at"] = None
             state["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             save_scan_state(state)
-    applied = applied_scene_ids(state)
+    # ``state`` was just read from disk, so avoid loading the (large) scan
+    # state a second time via applied_scene_ids().
+    applied = {
+        str(value) for value in state.get("applied") or []
+    } | {str(value) for value in load_applied_ids()}
     skipped = load_skipped_ids()
     pending = []
     for scene_id in state.get("order") or []:

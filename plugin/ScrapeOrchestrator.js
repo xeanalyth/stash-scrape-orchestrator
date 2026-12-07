@@ -1159,7 +1159,10 @@
       }
     };
 
+    const refreshInFlight = React.useRef(false);
     const refresh = async () => {
+      if (refreshInFlight.current) return null;
+      refreshInFlight.current = true;
       try {
         const data = await runOperation({ mode: "scan_status" });
         setState(data || { status: "none", items: [] });
@@ -1167,14 +1170,23 @@
       } catch (exc) {
         setError(String(exc && exc.message || exc));
         return null;
+      } finally {
+        refreshInFlight.current = false;
       }
     };
 
     React.useEffect(() => {
       refresh();
-      const timer = setInterval(refresh, 2000);
+      const timer = setInterval(() => {
+        if (!document.hidden) refresh();
+      }, 5000);
+      const onVisible = () => {
+        if (!document.hidden) refresh();
+      };
+      document.addEventListener("visibilitychange", onVisible);
       return () => {
         clearInterval(timer);
+        document.removeEventListener("visibilitychange", onVisible);
         if (queueRetryTimer.current) {
           clearTimeout(queueRetryTimer.current);
         }
