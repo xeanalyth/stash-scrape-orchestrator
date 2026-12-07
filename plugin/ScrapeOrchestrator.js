@@ -1090,7 +1090,14 @@
     const [deleteError, setDeleteError] = React.useState("");
     const [clearing, setClearing] = React.useState(false);
     const [copiedFilename, setCopiedFilename] = React.useState(false);
-    const [goneToItems, setGoneToItems] = React.useState({});
+    const [goneToItems, setGoneToItems] = React.useState(() => {
+      try {
+        return JSON.parse(
+          localStorage.getItem("scrape-orchestrator:gone-jobs") || "{}");
+      } catch (_) {
+        return {};
+      }
+    });
     const [searchTitle, setSearchTitle] = React.useState("");
     const [searchUrl, setSearchUrl] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
@@ -1124,6 +1131,15 @@
         // localStorage can be unavailable in private/sandboxed contexts.
       }
     }, [scope, folder, limit, deepScan, ignoreExistingMetadata, filenameOnly]);
+
+    React.useEffect(() => {
+      try {
+        localStorage.setItem(
+          "scrape-orchestrator:gone-jobs", JSON.stringify(goneToItems));
+      } catch (_) {
+        // localStorage can be unavailable in private/sandboxed contexts.
+      }
+    }, [goneToItems]);
 
     const refresh = async () => {
       try {
