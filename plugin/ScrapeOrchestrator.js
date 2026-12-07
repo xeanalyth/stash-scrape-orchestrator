@@ -1090,6 +1090,7 @@
     const [deleteError, setDeleteError] = React.useState("");
     const [clearing, setClearing] = React.useState(false);
     const [copiedFilename, setCopiedFilename] = React.useState(false);
+    const [goneToItems, setGoneToItems] = React.useState({});
     const [searchTitle, setSearchTitle] = React.useState("");
     const [searchUrl, setSearchUrl] = React.useState("");
     const [candidateImage, setCandidateImage] = React.useState("");
@@ -1551,6 +1552,9 @@
       if (pos >= 0) {
         goToIndex(pos);
         window.scrollTo({ top: 0, behavior: "smooth" });
+        if (job.type === "deepen") {
+          setGoneToItems((prev) => ({ ...prev, [job.key]: true }));
+        }
       } else {
         setError(`Scene ${job.sceneId} is no longer in the review list.`);
       }
@@ -2900,7 +2904,8 @@
               color: job.status === "error" ? COLORS.error : COLORS.accent,
               textDecoration: "underline",
             },
-          }, "Go to item"),
+          }, job.type === "deepen" && goneToItems[job.key]
+            ? "Gone to Item" : "Go to item"),
           job.status === "error" && h("a", {
             href: "#",
             onClick: async (e) => {
