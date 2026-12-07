@@ -267,6 +267,41 @@ class UrlOnlyCandidateTests(unittest.TestCase):
         self.assertIn("https://example.com/canonical", urls)
 
 
+class NoGenericWhenScraperExistsTests(unittest.TestCase):
+    def test_failed_url_scraper_is_not_replaced_by_generic(self):
+        from unittest import mock
+        scraper = plugin.core.Scraper(
+            "example", "Example", ["example.com"], ["URL"])
+        candidate = plugin.core.Candidate(
+            scraper, "source", "URL match",
+            url="https://example.com/watch/1")
+        failed = plugin.core.Scored(
+            candidate, {}, 0.0, 0.0, [], 0.2, "blocked")
+        current = {"id": "42", "title": "old", "urls": [],
+                   "files": [{"path": "/media/old.mp4"}]}
+        with mock.patch.object(plugin.core, "load_config",
+                               return_value={"orchestrator": {}}), \
+                mock.patch.object(plugin.core, "list_scrapers",
+                                  return_value=[scraper]), \
+                mock.patch.object(plugin.core, "build_tiers",
+                                  return_value=[("source", [candidate])]), \
+                mock.patch.object(plugin.core, "run_tier",
+                                  return_value=[failed]), \
+                mock.patch.object(plugin.core, "config_warnings",
+                                  return_value=[]), \
+                mock.patch.object(plugin, "generic_scene") as generic:
+            preview = plugin.preview_scene("http://stash", current, {}, {
+                "search_url": "https://example.com/watch/1",
+                "url_only": True,
+                "deepen": True,
+                "ignore_existing_urls": True,
+            })
+        generic.assert_not_called()
+        self.assertFalse(preview["generic_used"])
+        self.assertEqual(preview["attempted_scrapers"], ["example"])
+        self.assertEqual(preview["candidates"], [])
+
+
 class ManualExtrasApplyTests(unittest.TestCase):
     def test_apply_adds_manual_performer_tag_studio_and_url(self):
         from unittest import mock

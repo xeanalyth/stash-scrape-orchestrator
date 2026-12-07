@@ -713,7 +713,8 @@ def preview_scene(base_url: str, current: Dict[str, Any],
                 stopped_tier = tier_name
                 break
 
-    if url_only and url and not any(item.scene for item in all_scored):
+    generic_used = False
+    if url_only and url and not attempted:
         # No installed scraper recognised this URL: fall back to a simple
         # HTML parse so the pasted link can still produce a candidate.
         try:
@@ -722,6 +723,7 @@ def preview_scene(base_url: str, current: Dict[str, Any],
             log(f"generic URL parse failed for {url}: {exc}")
             generic = {}
         if generic:
+            generic_used = True
             generic_candidate = core.Candidate(
                 GENERIC_SCRAPER, "source", "generic HTML parse",
                 url=url, result_index=0, result_url=url)
@@ -806,6 +808,8 @@ def preview_scene(base_url: str, current: Dict[str, Any],
         "hidden_weak": hidden_weak,
         "tried_scrapers": sorted(attempted | skip_scrapers),
         "scrapers": list(scraper_stats.values()),
+        "generic_used": generic_used,
+        "attempted_scrapers": sorted(attempted),
         "stopped_tier": stopped_tier,
         "deepened": deepen,
         "ignore_existing_urls": ignore_existing_urls,
@@ -940,6 +944,13 @@ def deepen(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
             "search_title": search_title or fresh.get("source_title") or "",
             "search_url": search_url,
             "scrapers": fresh.get("scrapers") or [],
+            "used_scrapers": [
+                item.get("scraper")
+                for item in fresh.get("scrapers") or []
+                if item.get("results")
+            ],
+            "generic": bool(fresh.get("generic_used")),
+            "attempted_scrapers": fresh.get("attempted_scrapers") or [],
             "tried_scrapers": fresh.get("tried_scrapers") or [],
             "candidates": candidate_count,
             "url_only": bool(search_url),
@@ -1256,6 +1267,13 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
                     "search_title": pv.get("source_title") or "",
                     "search_url": pv.get("source_url") or "",
                     "scrapers": pv.get("scrapers") or [],
+                    "used_scrapers": [
+                        item.get("scraper")
+                        for item in pv.get("scrapers") or []
+                        if item.get("results")
+                    ],
+                    "generic": bool(pv.get("generic_used")),
+                    "attempted_scrapers": pv.get("attempted_scrapers") or [],
                     "tried_scrapers": pv.get("tried_scrapers") or [],
                     "candidates": len(candidates),
                     "url_only": bool(pv.get("url_only")),

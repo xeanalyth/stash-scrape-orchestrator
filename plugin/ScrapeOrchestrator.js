@@ -1372,6 +1372,15 @@
                   rel: "noopener noreferrer",
                   style: { color: COLORS.accent },
                 }, entry.search_url)),
+              h("div", { style: { marginTop: "4px" } },
+                "Used: ",
+                (entry.used_scrapers || []).length > 0
+                  ? entry.used_scrapers.join(", ")
+                  : entry.generic
+                    ? "generic HTML parse (no matching scraper)"
+                    : (entry.attempted_scrapers || []).length > 0
+                      ? `${(entry.attempted_scrapers || []).join(", ")} (no results)`
+                      : "no scraper result"),
               entry.kind === "deep-url" && h("div", { style: S.muted },
                 "Previous scraper results were replaced by this URL pass."),
               ((entry.scrapers || []).length > 0)
