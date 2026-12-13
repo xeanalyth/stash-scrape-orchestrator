@@ -30,6 +30,26 @@ never edited directly.
 - Stale previews are rejected: an apply queued from a snapshot that a later
   scan or scrape phase replaced will not be written.
 
+## Quick Start
+
+Add this package source under Stash's **Settings → Plugins**:
+
+```text
+https://xeanalyth.github.io/stash-scrape-orchestrator/main/index.yml
+```
+
+Install **Scrape Orchestrator** from that source and enable it. Use the same
+page to update the plugin. Stash must already have the scrapers you want
+installed.
+
+After installing or updating, hard-refresh the web UI (`Ctrl+Shift+R`) because
+the JavaScript bundle is cached.
+
+Once enabled, you'll find a **Scrape Orchestrator** button on your scenes page.
+
+For the full reviewer walkthrough, see the
+[user guide](docs/user-guide.md).
+
 ## How scraping works
 
 The passes, in order, plus the exclusion tier:
@@ -166,40 +186,10 @@ its worker has exited. Clicking a red button restarts that lane's worker
 **Reset all** clears the review and stops both runners before starting fresh
 ones; it warns first when a lane is busy.
 
-## Install / update
+## Development
 
-Add this package source under Stash's **Settings → Plugins**:
-
-```text
-https://xeanalyth.github.io/stash-scrape-orchestrator/main/index.yml
-```
-
-Install **Scrape Orchestrator** from that source and enable it. Use the same
-page to update the plugin. Stash must already have the scrapers you want
-installed.
-
-After installing or updating, hard-refresh the web UI (`Ctrl+Shift+R`) because
-the JavaScript bundle is cached.
-
-Publishing is automatic: a push to `main` that changes `plugin/**` builds
-`index.yml` and the installable zip and deploys them to GitHub Pages (see
-`.github/workflows/deploy.yml`).
-
-## Development install
-
-For development from this checkout, `tools/deploy.py` copies `plugin/*` into
-the Stash plugin directory inside the container and reloads plugins:
-
-```sh
-python3 tools/deploy.py                 # bump manifest, copy, reload
-python3 tools/deploy.py --no-reload
-```
-
-Override the defaults with `--container`, `--plugin-path` and `--graphql`, or
-`STASH_CONTAINER`, `STASH_PLUGIN_PATH` and `STASH_GRAPHQL`. A manual install is
-a copy of `plugin/*` to the installed path followed by **Settings → Plugins →
-Reload plugins**. Do not reload plugins while a scan or apply is running; the
-Stash task process is killed and the job is reported as failed.
+See the [developer guide](docs/DEVELOPER.md) for the local install/deploy
+workflow, the state and cache files, and the test and check commands.
 
 ## CLI
 
@@ -227,25 +217,6 @@ Useful flags: `--config`, `--timeout`, `--concurrency`, `--min-score`,
 The same file is used by the plugin and the CLI. `cli/scrape_orchestrator.py`
 intentionally mirrors `plugin/orchestrator_core.py`; keep the two in sync.
 
-## State and cache
-
-State files live beside the installed plugin:
-
-| File | Purpose |
-| --- | --- |
-| `scan-state.json` | Review items, order, progress and stored previews. |
-| `applied.json` | Applied scene IDs, excluded from future scans. |
-| `skipped.json` | Ignored scene IDs, used to mark items done in a scan. |
-| `deleted.json` | Scenes destroyed through Delete; shown only in Current Queue. |
-| `queue.json` | Durable apply/scrape jobs and the worker PID. |
-| `apply-history.jsonl` | One line per apply/keep/delete, with before snapshots. |
-| `scene-overrides.json` | Cleared-metadata snapshots and thumbnail overrides. |
-| `image-cache/` | Uuencoded candidate images, capped at 400 files. |
-
-Deleting `scan-state.json` resets the review. Deleting `applied.json` makes
-previously applied scenes eligible again. Ignored scenes intentionally return
-in a fresh scan.
-
 ## Proxy / environment
 
 The Stash GraphQL endpoint defaults to `http://localhost:9999/graphql` and
@@ -264,22 +235,6 @@ The plugin talks only to Stash's GraphQL API and, for search hints,
 DuckDuckGo/FlareSolverr. Individual sites are scraped by Stash itself using
 Stash's own proxy settings.
 
-## Tests and checks
-
-```sh
-python3 -m unittest discover -s tests
-python3 tools/check.py
-```
-
-`check.py` runs syntax checks, the unit tests and the manifest/core-sync
-checks without deploying. Individual syntax checks:
-
-```sh
-python3 -m py_compile plugin/ScrapeOrchestrator.py \
-  plugin/orchestrator_core.py cli/scrape_orchestrator.py tools/deploy.py
-node --check plugin/ScrapeOrchestrator.js
-```
-
 ## Repository layout
 
 ```text
@@ -287,8 +242,10 @@ plugin/    Stash plugin: backend, JS UI, priority config, manifest
 cli/       Command-line runner over the same core logic
 tools/     Deploy and check helpers
 tests/     Unit tests
-docs/      User guide
+docs/      User and developer guides
 ```
 
-See `docs/user-guide.md` for the reviewer walkthrough and `AGENTS.md` for the
-operational deep dive (backend modes, state details, logging, gotchas).
+See the [user guide](docs/user-guide.md) for the reviewer walkthrough, the
+[developer guide](docs/DEVELOPER.md) for local setup, state and tests, and
+`AGENTS.md` for the operational deep dive (backend modes, state details,
+logging, gotchas).
