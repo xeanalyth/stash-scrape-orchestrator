@@ -26,21 +26,21 @@ Two front ends share one core:
 
 This repository owns only the orchestrator plugin and CLI.
 
-- `~/xscrape` is a separate project with its own `AGENTS.md`, packages,
+- `../xscrape` is a separate project with its own `AGENTS.md`, packages,
   manifests, install scripts and release pipeline. Do **not** edit, move,
-  delete, build, install or release anything under `~/xscrape` from this
+  delete, build, install or release anything under `../xscrape` from this
   repository or session.
 - That includes xscrape scraper YAMLs, `*_scraper.py` files, `search-helper`,
   `_xscrape_shared`, package manifests, `install-scrapers.sh`,
   `tools/packages.toml`, `dist/`, and the published package index.
-- Reading `~/xscrape` is fine when verifying scraper IDs, manifests or
+- Reading `../xscrape` is fine when verifying scraper IDs, manifests or
   behaviour, but treat it as read-only input.
 - If orchestrator work needs a scraper-side change (for example a new scraper
   ID, a `-script` default, search-helper packaging, or proxy handling), write
-  down the exact requirement and hand it to an agent working in `~/xscrape`.
+  down the exact requirement and hand it to an agent working in `../xscrape`.
   Do not make the change here.
 - Every xscrape enhancement identified here must be recorded by that agent in
-  `~/xscrape/docs/BACKLOG.md` (the successor to the retired
+  `../xscrape/docs/BACKLOG.md` (the successor to the retired
   `PLUGIN-ENHANCEMENTS.md`). Include the site/target, current behaviour,
   desired change and priority. That document is the standard backlog; a
   chat-only note is not sufficient.
@@ -52,18 +52,18 @@ This repository owns only the orchestrator plugin and CLI.
 
 ## Environment
 
-- Stash GraphQL: `http://10.10.10.6:9999/graphql`
-- Stash web UI: `http://10.10.10.6:9999`
-- Stash container: `stash`
-- Installed plugin path (inside container):
-  `/root/.stash/plugins/ScrapeOrchestrator`
-- Installed plugin path (host bind mount):
-  `/data/stash/config/plugins/ScrapeOrchestrator`
+- Stash GraphQL endpoint: `STASH_GRAPHQL_URL` (CLI also accepts
+  `--url-endpoint`); the code defaults to `http://localhost:9999/graphql`.
+- Deploy target: `tools/deploy.py` takes `--container` / `STASH_CONTAINER`
+  and `--plugin-path` / `STASH_PLUGIN_PATH` (default
+  `/root/.stash/plugins/ScrapeOrchestrator`).
 - Python: 3.11+ (`tomllib`), no third-party dependencies.
-- The machine is in Australia. Some adult sites geo-block or behave
-  differently; Stash scrapes from inside its own container, using Stash's
-  proxy configuration. This project only talks to Stash's GraphQL API and
-  (for search hints) DuckDuckGo/FlareSolverr.
+- Scraping happens inside Stash using Stash's proxy configuration. This
+  project only talks to Stash's GraphQL API and (for search hints)
+  DuckDuckGo/FlareSolverr.
+
+Workstation-specific values (hosts, bind mounts, checkout paths) belong in
+`_local/environment.md`, which is gitignored. Do not add them to tracked files.
 
 ### Proxy rules
 
@@ -72,9 +72,9 @@ code and shell tests. Never hard-code credentials.
 
 Always bypass the proxy for:
 
-- `localhost`, `127.0.0.1`, `::1`
-- `10.10.0.0/16` (includes the Stash and Jellyfin hosts)
-- `flaresolverr`, `jellyfin`
+- loopback: `localhost`, `127.0.0.1`, `::1`
+- private/RFC1918 addresses and anything ending in `.local`
+- single-label Docker service names such as `flaresolverr` and `jellyfin`
 
 `orchestrator_core.py` does this automatically via `_local_host` /
 `is_local_url`; the CLI's Stash calls use the same helpers. When testing from
@@ -84,7 +84,7 @@ the proxy logic.
 ## Deploying changes
 
 ```sh
-cd ~/orchestrator
+cd <repository>
 python3 tools/deploy.py                 # bump manifest, docker cp, reload
 python3 tools/deploy.py --no-reload
 ```
@@ -95,6 +95,36 @@ terminated (`signal: terminated`) and the apply is reported as failed.
 
 Manual deploy is a copy of `plugin/*` into the installed path, then
 **Settings → Plugins → Reload plugins**.
+
+## Publishing the plugin package
+
+The public repository is
+`git@github.com:xeanalyth/stash-scrape-orchestrator.git`. Its GitHub Pages
+site is the Stash plugin package source:
+
+```text
+https://xeanalyth.github.io/stash-scrape-orchestrator/main/index.yml
+```
+
+A push to `main` that touches `plugin/**`, `build_site.sh` or the workflow runs
+`.github/workflows/deploy.yml`. The build step runs `build_site.sh
+_site/<branch>`, which:
+
+- zips the tracked contents of `plugin/` at `HEAD` into
+  `ScrapeOrchestrator.zip` (runtime files never enter the package);
+- writes `index.yml` with the id/name/description from `plugin/manifest`, the
+  version from `plugin/ScrapeOrchestrator.yml` plus the plugin commit hash,
+  the commit date, and the zip's SHA-256.
+
+The Pages artifact is `_site/`, so the published paths are
+`/main/index.yml` and `/main/ScrapeOrchestrator.zip`. Use
+`workflow_dispatch` to republish without a code change. `plugin/manifest` has
+`source_repository` set to the same index URL so Stash's plugin manager can
+check for updates.
+
+Build locally with `./build_site.sh _site/main` (the output is gitignored).
+`.github/workflows/check.yml` runs syntax checks and the unit tests on pushes
+and pull requests.
 
 ## Repository layout
 
@@ -146,6 +176,7 @@ All calls use `runPluginOperation` and an args map with `mode`:
 | `queue_start` | Spawns the detached queue workers and returns; does not hold Stash's job slot. |
 | `queue_restart` | Restart one lane's worker (`lane`), clearing a dead/stuck runner. |
 | `queue_process` | Worker loop that processes queued jobs for one lane. |
+| `reset_all` | Wipe the review, history, queue, overrides and image cache; stops both queue runners and starts fresh ones (see below). |
 | `apply_history` | Read the apply history for a scene. |
 | `undo_apply` | Restore the last before-snapshot for a scene and return it to review. |
 | `clear_current` | Remove scene metadata (keeping local/configured URLs and fingerprints) and take a fresh thumbnail from the video. |
@@ -190,6 +221,11 @@ shapes.
   deletions. Otherwise a delete-only action would also add the scraper's
   whole tag/performer list.
 - `delete_*` receive Stash IDs from the current scene.
+- After the re-scrape, the apply compares the result with the stored preview
+  candidate. Tags, performers or URLs the reviewer never saw, and scalars or a
+  studio that changed, are returned as `warnings`, logged, stored in apply
+  history and shown as a ⚠ on the Current Queue row. This warns but never
+  blocks; `preview_rev` still rejects a preview that was replaced entirely.
 - Manual values (the review's edit controls, and **Keep Current**): send the
   touched fields in `fields` plus `manual_values` (`title`, `code`, `details`,
   `date`), `manual_studio`, `extra_performers`, `extra_tags`, `extra_urls` and
@@ -238,6 +274,14 @@ paints ready thumbnails immediately, then a fetch pass fills the rest in the
 background. The cache is capped at 400 files (oldest pruned) and `reset_all`
 clears it.
 
+`reset_all` (the header's **Reset all**) discards the review, applied/skipped/
+deleted history, queue, overrides and image cache, keeping `.before-reset`
+backups. It stops both queue workers first (SIGTERM then SIGKILL, the same
+path as `queue_restart`), clears `queue.json`, then calls `queue_start` so both
+lanes come up fresh; an interrupted apply is not retried. A running scan still
+blocks it. The UI asks for confirmation twice when a lane is busy: once for the
+reset and once to stop the busy runners.
+
 ### Statuses
 
 `pending`, `error`, `no_match` are reviewable. Applied and ignored items stay
@@ -259,8 +303,11 @@ result. Every value in the Current column is editable: title, code, date,
 details and studio are text fields (a changed one is outlined; an empty studio
 shows a **+** that opens the same editor), URLs and
 tags/performers are removed by clicking their pill or **×**, and new ones are
-added with the row's **+** control (the Performers row also has a **+** on the
-Current side). Pressing **Keep Current** with no edits
+added with the row's **+** control. The Performers and Tags rows also have a
+**+** on the Current side: what you type there appears as a pill in the Current
+column (and in the proposed result, since it still has to be written to the
+scene), rather than only in the Proposed column. Pressing **Keep Current** with
+no edits
 just logs a keep pass (no scraper hit), with `action: "keep"` and a
 before-snapshot. With edits it queues an apply of exactly those current-side
 values (no scraper, so the merge starts from what Stash already has): edited
@@ -270,8 +317,8 @@ lists. When the scene is not organised yet, **Keep Current** first asks
 whether to organise it as part of the pass (OK keeps and organises, Cancel
 keeps it unorganised); **MARK ORGANISED** always organises. A kept item shows
 `DONE · KEPT`, appears in Current Queue as `Keep Current`/`Kept`, and its row
-offers **Undo** (restore the snapshot and return to review) and **Rereview**
-(return to pending without changing the metadata).
+offers **Undo** (restore the snapshot and return to review) and **Go To Item**
+(open the scene in the review panel).
 
 ## Selection / ranking logic
 
@@ -285,7 +332,11 @@ offers **Undo** (restore the snapshot and return to review) and **Rereview**
   `tags_as_performers`.
 - `[search_hints]`: optional DuckDuckGo/FlareSolverr lookups.
 - `orchestrator`: `timeout_seconds`, `concurrency`, `min_score`,
-  `max_fallback`.
+  `max_fallback`, plus the preview budget (`preview_budget_seconds`,
+  `preview_seconds_per_scraper`, `preview_max_seconds`). The budget bounds a
+  whole preview (all calls and tiers), not one scraper: it starts at the base,
+  grows for every scraper in the run and stops at the cap. Calls near the
+  deadline get the remaining time, and later tiers are skipped once it passes.
 
 Tiers: source (filename/URL) → search hints (only when no source) → primary →
 secondary → xscrape (remaining xscrape scrapers) → fallback. A first pass runs
@@ -320,9 +371,18 @@ URL that matched it (`Candidate.url`), and `run_tier` scrapes with that URL.
 This means a scene with both a Pornhub and an XNXX URL queries both scrapers
 and shows both results.
 
+`run_tier` only sends `scene_input.urls` to a scraper whose declared domains
+match the URL; a title-tier candidate never receives a foreign scene URL.
+
 Local/private URLs (Jellyfin, `10.x`, localhost, docker names) are skipped
 with `is_local_url` / `_local_host`. Jellyfin is a destination, not a scrape
-source: `http://10.10.10.5:8096/...` must never be queried.
+source: `http://jellyfin:8096/...` must never be queried.
+
+`builtin_autotag` and the other `UTILITY_SCRAPERS` are never called as scrape
+sources: the tier filters exclude them and `scrape_scene_results` refuses them.
+A scraper that answers "operation not supported" is remembered in
+`UNSUPPORTED_SCRAPERS` for the rest of the process (a scan/queue worker), so
+later scenes in that run skip it instead of repeating the failing call.
 
 ## Alias-aware matching
 
@@ -571,7 +631,7 @@ Apply returns a `changes` object:
 Inspect the plugin's own log stream directly from the Stash container:
 
 ```sh
-docker logs --since 30m stash 2>&1 | grep -F '[Plugin / Scrape Orchestrator]'
+docker logs --since 30m <stash-container> 2>&1 | grep -F '[Plugin / Scrape Orchestrator]'
 ```
 
 ## Durable apply/dig queue
@@ -646,8 +706,8 @@ logged with `organized_only: false`, `fields: []`, `changes: {}` and no
 (`action: "keep"`, `organized_only` absent/False) whose fields are the edited
 current values. Applied items in the Completed list have an **Undo** button
 that restores the last before-snapshot and returns the scene to review.
-Kept items also get **Rereview**, which returns them to pending without
-touching Stash.
+Kept items get the same **Undo** plus **Go To Item** to open the scene in the
+review panel without touching Stash.
 Cover image restoration is not included because Stash does not expose the
 current cover URL on the Scene type.
 
@@ -679,15 +739,15 @@ When asked to "clean up metadata" (for a scene or a batch):
 Check a scene after an apply:
 
 ```sh
-curl -sS -X POST http://10.10.10.6:9999/graphql \
+curl -sS -X POST "${STASH_GRAPHQL_URL:-http://localhost:9999/graphql}" \
   -H 'Content-Type: application/json' \
-  -d '{"query":"query { findScene(id: \"5081\") { title organization tags { id name } performers { id name } urls } }"}'
+  -d '{"query":"query { findScene(id: \"<scene-id>\") { title organization tags { id name } performers { id name } urls } }"}'
 ```
 
 Call a plugin operation:
 
 ```sh
-curl -sS -X POST http://10.10.10.6:9999/graphql \
+curl -sS -X POST "${STASH_GRAPHQL_URL:-http://localhost:9999/graphql}" \
   -H 'Content-Type: application/json' \
   -d '{"query":"mutation { runPluginOperation(plugin_id: \"ScrapeOrchestrator\", args: {mode: \"scan_status\"}) }"}'
 ```

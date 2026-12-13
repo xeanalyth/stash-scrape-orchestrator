@@ -12,21 +12,27 @@ min_score = 0.58
 max_fallback = 24
 max_results_per_scraper = 5
 max_candidates = 40
+# Overall preview budget. timeout_seconds only bounds one call; this bounds a
+# whole tier chain so a deep run cannot outlive Stash's plugin runtime. The
+# budget grows with the number of scrapers in the run, up to the cap.
+preview_budget_seconds = 60
+preview_seconds_per_scraper = 2
+preview_max_seconds = 210
 
 [priority]
 # Primary lookup sites. These are tried whenever the source site is unknown or
 # when the source-matched scrapers do not produce a credible match.
 primary = [
   "pornhub",
-  "xnxx-script",
+  "xnxx",
   "xvideos",
   "xhamster",
 ]
 
 # Collection scrapers for sites that show up often in the media folders.
 secondary = [
-  "fuxxx-script",
-  "01tube-script",
+  "fuxxx",
+  "01tube",
   "iceporn",
   "vxxx",
   "inporn",
@@ -43,13 +49,35 @@ secondary = [
   "manyvids",
 ]
 
+# Every remaining scraper installed by xscrape. These run after primary and
+# secondary, still only when the earlier tiers did not produce a confident
+# match. Anything not listed here is treated as "other" and only runs when the
+# reviewer digs deeper.
+xscrape = [
+  "12milf", "3movs", "alohatube", "analdin", "avexxx",
+  "aznude", "babestube", "bangbros", "bdsmhole", "beeg", "biguysfuck",
+  "bigvideo", "brazzers", "burningangel", "czechhunter", "darknessporn",
+  "definebabe", "drtuber", "eastboys", "eporner", "fakings", "familystrokes",
+  "faplane", "gayhdporno", "gaywire", "hdtube", "hotguysfuck", "hqporner",
+  "iafd", "iporntv", "ixxx", "keporn", "kinkytom", "letsdoeit", "loyalfans",
+  "manporn", "mofos", "mypervyfamily", "myvidster", "nuvid", "pimpbunny",
+  "pornbaker", "porndoe", "pornflip", "porngem", "pornhat", "pornmegaload",
+  "pornone", "pornslash", "porntrex", "porntry", "privatehomeclips", "prnvids",
+  "qorno", "ratxxx", "realitykings", "redtube", "roccosiffredifilms", "sexvid",
+  "sexyhub", "sleazyneasy", "steproleplay", "stiefmutter", "sugardaddyporn",
+  "teen21", "teentuber", "thefantazy", "thumbzilla", "tnaflix", "touchmywife",
+  "tporn", "trahkino", "tubebdsm", "txxx", "uanal", "vidzx", "vip4k",
+  "wapbold", "whynotbi", "xcavy", "xgroovy", "xozilla", "xredwap",
+  "xxxbunker", "yousex", "zenporn",
+]
+
 # Optional explicit filename-site aliases. The key is a token/domain found in
 # the filename; the values are scraper ids or names.
 [site_aliases]
-"fuxxx.com" = ["fuxxx-script"]
-"fuxxx.co" = ["fuxxx-script"]
-"01tube.com" = ["01tube-script"]
-"01tube.co" = ["01tube-script"]
+"fuxxx.com" = ["fuxxx"]
+"fuxxx.co" = ["fuxxx"]
+"01tube.com" = ["01tube"]
+"01tube.co" = ["01tube"]
 "iceporn.tv" = ["iceporn"]
 "vxxx.com" = ["vxxx"]
 "inporn.com" = ["inporn"]
@@ -78,3 +106,14 @@ allowed_name_derived_tags = ["Kink"]
 max_tag_words = 4
 max_tag_chars = 30
 tags_as_performers = true
+
+[general]
+# Shown on the Settings page. Tags here are excluded from every scrape result
+# (they are treated as denied tags during normalisation).
+exclude_tags = ["HD Porn"]
+
+# URLs starting with one of these prefixes are kept when clearing a scene's
+# data (for example other Stash instances or Jellyfin links). Local/private
+# URLs are always kept. Add your own prefix here, for example:
+# keep_url_prefixes = ["http://jellyfin:8096"]
+keep_url_prefixes = []

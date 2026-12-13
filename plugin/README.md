@@ -7,7 +7,9 @@ orchestration and shows a field-by-field diff before writing anything.
 
 On a scene page, **Scrape preview** is in the operation (hamburger) menu.
 
-1. **Filename/URL-matched scrapers run first.**
+1. **Filename/URL-matched scrapers run first.** A scraper in the **Don't
+   try** tier is skipped for filename and title matches, but an explicit scene
+   URL that matches its manifest domains still runs it in this pass.
 2. Then the primary sites: **Pornhub, XNXX, XVideos, xHamster**.
 3. Then the secondary collection sites.
 4. Then the remaining installed scrapers, capped by `priority.toml`.
@@ -39,11 +41,13 @@ The scenes list page has a **Bulk scrape review** button. It can scan:
 
 - scenes missing metadata;
 - scenes with `organized = No`;
-- all scenes in a folder substring.
+- all scenes under a folder chosen in the library folder browser.
 
-The scan runs as a Stash task in the background and writes each finished
-preview to `scan-state.json` immediately. You can close the review, leave
-Stash, or come back later; `Scan scenes` can be resumed from the Tasks page.
+The scan runs in the plugin's scrape queue (not Stash's job slot) and writes
+each finished preview to `scan-state.json` immediately. You can close the
+review, leave Stash, or come back later; `Scan scenes` can be resumed from the
+Tasks page. If the query returns fewer scenes than the requested limit, the
+review shows how many matched and what was filtered out.
 The review screen steps through pending results one at a time with Previous,
 Next, Skip, and Apply selected & next.
 
@@ -65,6 +69,12 @@ Apply uses alias-aware lookups, matching stashapi's behaviour:
 The `[apply]` block in `priority.toml` mirrors getdown's Stash finalizer
 settings. If a performer/studio/tag has an alias that matches, the existing
 entity is used instead of creating a duplicate.
+
+The `[general]` block holds defaults for the **Settings** page: `exclude_tags`
+(removed from every scrape result, e.g. `HD Porn`) and `keep_url_prefixes`
+(URLs kept when clearing scene data, e.g. a Jellyfin or another Stash
+instance). Both can be edited in the UI and are saved to
+`scraper-settings.json`.
 
 ## Search hints
 
@@ -89,7 +99,7 @@ Apply calls:
 {"args": {
   "mode": "apply",
   "scene_id": "123",
-  "scraper": "xnxx-script",
+  "scraper": "xnxx",
   "title": "scene title",
   "url": "https://www.xnxx.com/...",
   "fields": ["title", "date", "studio", "performers", "tags"]
@@ -99,12 +109,22 @@ Apply calls:
 Supported field keys: `title`, `code`, `details`, `date`, `urls`, `studio`,
 `performers`, `tags`, `cover`.
 
+## Candidate image cache
+
+Candidate thumbnails are downloaded once and cached as uuencoded text in
+`image-cache/` beside the plugin state (`image-cache/<sha256>.uu`). The cache
+key covers the scene, scraper and chosen result, so the candidate strip, the
+preview panel and later reloads reuse one copy instead of re-scraping the site
+or reloading a hotlink-blocked URL. Cached images are returned as data URLs;
+the MIME type is sniffed from the image bytes. The cache holds at most 400
+files (the oldest are pruned) and **Reset all** clears it.
+
 ## Install
 
-Copy this directory to Stash's plugins directory:
+Copy this directory to Stash's plugins directory (inside the container):
 
 ```text
-/data/stash/config/plugins/ScrapeOrchestrator
+/root/.stash/plugins/ScrapeOrchestrator
 ```
 
 Then in Stash: **Settings → Plugins → Reload plugins**. The plugin is enabled

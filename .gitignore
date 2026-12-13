@@ -12,16 +12,25 @@ plugin/skipped.tmp
 plugin/deleted.json
 plugin/deleted.tmp
 
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
 # Editor / OS junk
 .DS_Store
 .idea/
 .vscode/
+.pytest_cache/
 
 # Local scene backups (may contain personal metadata)
 backups/
 
 # Local development notes and reports (not repository content)
 _local/
+
+# GitHub Pages build output
+_site/
 
 # Durable plugin runtime files
 plugin/queue.json
@@ -33,6 +42,10 @@ plugin/queue-worker.log
 plugin/queue-scraper.lock
 plugin/queue-scraper.log
 plugin/scan-state.json.mutex
+plugin/scraper-settings.json
+plugin/scraper-settings.json.lock
+plugin/scene-overrides.json
+plugin/scene-overrides.json.lock
 plugin/*.lock
 plugin/apply-history.jsonl
 plugin/*.before-reset

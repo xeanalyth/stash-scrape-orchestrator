@@ -1,0 +1,27 @@
+name: Checks
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Syntax checks
+        run: |
+          python3 -m py_compile \
+            plugin/ScrapeOrchestrator.py \
+            plugin/orchestrator_core.py \
+            cli/scrape_orchestrator.py \
+            tools/deploy.py
+          node --check plugin/ScrapeOrchestrator.js
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests
