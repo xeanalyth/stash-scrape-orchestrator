@@ -20,8 +20,8 @@ plugin/deleted.tmp
 # Local scene backups (may contain personal metadata)
 backups/
 
-# xscrape response reports are working notes, not repository content
-docs/xscrape-report-*.md
+# Local development notes and reports (not repository content)
+_local/
 
 # Durable plugin runtime files
 plugin/queue.json
