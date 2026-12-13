@@ -9,6 +9,8 @@ plugin/applied.json
 plugin/applied.tmp
 plugin/skipped.json
 plugin/skipped.tmp
+plugin/deleted.json
+plugin/deleted.tmp
 
 # Editor / OS junk
 .DS_Store
@@ -18,8 +20,22 @@ plugin/skipped.tmp
 # Local scene backups (may contain personal metadata)
 backups/
 
+# xscrape response reports are working notes, not repository content
+docs/xscrape-report-*.md
+
 # Durable plugin runtime files
 plugin/queue.json
+plugin/queue.json.lock
+plugin/queue.json.mutex
 plugin/queue.tmp
+plugin/queue-worker.lock
+plugin/queue-worker.log
+plugin/queue-scraper.lock
+plugin/queue-scraper.log
+plugin/scan-state.json.mutex
+plugin/*.lock
 plugin/apply-history.jsonl
 plugin/*.before-reset
+
+# Cached candidate images (uuencoded text, rebuildable)
+plugin/image-cache/
