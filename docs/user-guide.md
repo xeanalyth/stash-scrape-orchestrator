@@ -53,6 +53,10 @@ scene to the review list or the queue.
 
 The **Scan folder** card is at the bottom of the **Review** tab.
 
+![Scan folder card showing scope, library folder, limit and scan options](screenshots/scan-scenes.png)
+
+*The Scan folder card on the Review tab.*
+
 | Control | Effect |
 | --- | --- |
 | **Scope** | **Missing metadata** (title, date, studio and performers are not all present), **Unorganized (organized = No)**, or **All scenes**. |
@@ -129,6 +133,10 @@ running — stop the scan first.
 
 ### Current Queue
 
+![Current Queue table with action, filename and status for each scene](screenshots/queue-status-panel.png)
+
+*The Current Queue: one row per scene with its action and status.*
+
 This card appears while a scan is running or while there are review items or
 queue rows. It has one stable row per scene:
 
@@ -156,6 +164,11 @@ button; its tooltip lists the status counts. A queued job can be kicked with
 Deleted scenes stay in this table only. They never appear in the review pane.
 
 ## 5. Reviewing a scene
+
+![The review pane with candidates on the left and Current vs Proposed fields on the right](screenshots/preview-panel.png)
+
+*The review pane: pick a candidate on the left, compare Current and Proposed
+on the right.*
 
 ### Header and navigation
 
@@ -372,6 +385,10 @@ review list.
 
 ## 9. Settings tab
 
+![Settings tab with Exclude Tags and URLs to Keep when clearing data](screenshots/config.png)
+
+*The Settings tab: exclude tags and URLs kept when clearing data.*
+
 Two lists, saved to `scraper-settings.json` next to `priority.toml`:
 
 - **Exclude Tags** — removed from every scrape result and never applied. They
@@ -385,6 +402,11 @@ Add with **Add** (or Enter), remove with the pill's **×**, then **Save**.
 preview, scan, apply or clear.
 
 ## 10. Scraper Phases tab
+
+![Scraper Phases tab with Primary, Secondary, Tertiary, All the rest and Don't try columns](screenshots/scraper-tiers.png)
+
+*The Scraper Phases tab: drag scrapers between the pass columns and **Don't
+try**.*
 
 Drag scrapers between five columns:
 

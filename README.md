@@ -47,6 +47,11 @@ the JavaScript bundle is cached.
 
 Once enabled, you'll find a **Scrape Orchestrator** button on your scenes page.
 
+![The Scrape Orchestrator review page with scan options](docs/screenshots/scan-scenes.png)
+
+*The review page: open it from the Scenes page, set a folder and limit, then
+start a scan.*
+
 For the full reviewer walkthrough, see the
 [user guide](docs/user-guide.md).
 
@@ -92,6 +97,10 @@ candidate is shown marked **WEAK** and apply asks for confirmation.
 ## Review UI
 
 The full page at `/scrapeorchestrator` contains:
+
+![The review pane with candidate strip and Current vs Proposed comparison](docs/screenshots/preview-panel.png)
+
+*Candidate strip on the left, Current vs Proposed comparison on the right.*
 
 - **Current Queue** — where a current scan is detailed: progress, counts, the
   **Stop** control, and every scene in the run as one stable row. Scans run in
@@ -163,59 +172,55 @@ to exclude that field from the apply; an unticked field is left untouched.
 - Every apply is appended to `apply-history.jsonl` with a before-snapshot, so
   the last one can be undone from the Current Queue page.
 
-## Queue and worker
+## Queues
 
-Apply and scrape jobs live in `plugin/queue.json`. They run in two detached
-worker processes, both started with `queue_start`: a **scrape** runner for
-scan/dig jobs and an **action** runner for applies. Neither uses Stash's job
-runner, so Stash's single job slot stays free for screenshots, metadata scans
-and other tasks. Keeping actions on their own runner means a queued apply is
-written quickly instead of waiting behind a long scrape. The lanes have
-separate locks and logs: **apply** (`queue-worker.lock`,
-`queue-worker.log`) and **scrape** (`queue-scraper.lock`,
-`queue-scraper.log`). The First Scrape pass is a `scan` job in the scrape lane
-too: **Start scan** and the **Scan scenes** Stash task call `scan_enqueue`
-instead of running in Stash's job slot.
+![The Current Queue table with action, filename and status columns](docs/screenshots/queue-status-panel.png)
 
-The **Apply Queue** and **Scrape Queue** buttons at the right of the
-Review/Settings row show `IDLE`/`BUSY`/`STUCK`. They turn red only while a job
-has been applying for more than five minutes; an idle lane stays green even if
-its worker has exited. Clicking a red button restarts that lane's worker
-(`queue_restart`).
+*The Current Queue: one row per scene, with its action and status.*
 
-**Reset all** clears the review and stops both runners before starting fresh
-ones; it warns first when a lane is busy.
+Work runs in two independent background queues:
+
+- **Apply queue** — writes your approved changes to scenes.
+- **Scrape queue** — runs scans and **Next Scrape Phase** passes.
+
+Because they are separate, a long scrape never holds up an apply and vice
+versa. Neither queue uses Stash's single job slot, so screenshots, metadata
+scans and other Stash tasks can keep running alongside them. The **Apply
+Queue** and **Scrape Queue** buttons show `IDLE`/`BUSY`/`STUCK`; click a red
+one to restart that stuck queue.
+
+**Reset all** clears the review, history and queue, then restarts both queue
+workers from scratch. It asks for confirmation first when either queue is busy.
 
 ## Development
 
 See the [developer guide](docs/DEVELOPER.md) for the local install/deploy
-workflow, the state and cache files, and the test and check commands.
-
-## CLI
-
-```sh
-python3 cli/scrape_orchestrator.py --file /path/to/scene.mp4
-python3 cli/scrape_orchestrator.py --url https://... --title "..."
-python3 cli/scrape_orchestrator.py --scene-id 123 --file /path/to/scene.mp4 --apply
-```
-
-Useful flags: `--config`, `--timeout`, `--concurrency`, `--min-score`,
-`--no-fallback`, `--verbose`, `--json`.
+workflow, the CLI, the `priority.toml` configuration file, the queue workers,
+the state and cache files, and the test and check commands.
 
 ## Configuration
 
-`plugin/priority.toml` drives matching:
+Most configuration happens in the plugin UI rather than in a file:
 
-| Section | Purpose |
-| --- | --- |
-| `[priority]` | `primary`, `secondary`, `xscrape` lists, plus `exclude`. Excluded scrapers are skipped except when a scene URL matches their manifest domains. |
-| `[site_aliases]` | Filename/site aliases that identify a scraper. |
-| `[apply]` | Banned studios, studio aliases, tag rules, tag→performer promotion. |
-| `[search_hints]` | Optional DuckDuckGo/FlareSolverr lookups. |
-| `[orchestrator]` | `timeout_seconds`, `concurrency`, `min_score`, `max_fallback`, and the preview budget (`preview_budget_seconds`, `preview_seconds_per_scraper`, `preview_max_seconds`). |
+- The **Settings** tab holds **Exclude Tags** (removed from every scrape result
+  and never applied) and **URLs to Keep when clearing data**.
+- The **Scraper Phases** tab sets each scraper's pass (Primary, Secondary,
+  Tertiary/xscrape or All the rest) and which scrapers are in **Don't try**.
+  Excluded scrapers still run when a scene URL matches their manifest domains.
 
-The same file is used by the plugin and the CLI. `cli/scrape_orchestrator.py`
-intentionally mirrors `plugin/orchestrator_core.py`; keep the two in sync.
+Both tabs save to `scraper-settings.json` beside the plugin. Changes apply to
+the next preview, scan, apply or clear and never touch scene metadata. See the
+[Settings tab](docs/user-guide.md#9-settings-tab) and
+[Scraper Phases tab](docs/user-guide.md#10-scraper-phases-tab) sections of the
+user guide for details.
+
+![The Settings tab with exclude tags and kept URLs](docs/screenshots/config.png)
+
+*The Settings tab.*
+
+![The Scraper Phases tab with pass columns and the Don't try tier](docs/screenshots/scraper-tiers.png)
+
+*The Scraper Phases tab: drag scrapers between passes or into **Don't try**.*
 
 ## Proxy / environment
 
