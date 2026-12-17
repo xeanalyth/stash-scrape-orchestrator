@@ -1,10 +1,13 @@
+import io
 import json
 import os
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TMP = tempfile.TemporaryDirectory()
@@ -546,8 +549,9 @@ class ManualExtrasApplyTests(unittest.TestCase):
                 "scraper": "test",
                 "title": "x",
                 "url": "https://example.com/v",
-                "extra_performers": ["Jane Doe"],
-                "extra_tags": ["Big Tits"],
+                "fields": ["performers", "tags"],
+                "performers": ["Jane Doe"],
+                "tags": ["Big Tits"],
                 "extra_urls": ["https://example.com/v"],
                 "manual_studio": "Example Studio",
             })
@@ -634,12 +638,71 @@ class ClearEntityRowsTests(unittest.TestCase):
                 "scene_id": "42", "scraper": "test", "title": "x",
                 "url": "https://example.com/v",
                 "fields": ["performers", "tags"],
-                "clear_tags": True, "clear_performers": True,
+                "performers": [], "tags": [],
             })
 
         update = captured["input"]
         self.assertEqual(update["performer_ids"], [])
         self.assertEqual(update["tag_ids"], [])
+
+
+class ExactEntityReplacementTests(unittest.TestCase):
+    def test_writes_only_the_reviewed_tags_and_performers(self):
+        from unittest import mock
+        captured = {}
+
+        def fake_graphql(base_url, query, variables=None, timeout=60):
+            if "findScene" in query:
+                return scene_metadata_scene()
+            captured["input"] = (variables or {}).get("input") or {}
+            return {"data": {"sceneUpdate": {"id": "42"}}}
+
+        def fake_resolve(base_url, entity, name, url, timeout):
+            return {
+                ("Performer", "New Performer"): "p2",
+                ("Tag", "New Tag"): "t2",
+            }.get((entity, name))
+
+        existing = {
+            "before": {"title": "", "code": "", "details": "", "date": None,
+                       "organized": False, "urls": [], "studio_id": None,
+                       "performer_ids": ["oldp"], "tag_ids": ["oldt"]},
+            "urls": [], "studio_id": "", "studio_name": "",
+            "performer_ids": ["oldp"], "performer_names": {"oldp": "Old Performer"},
+            "tag_ids": ["oldt"], "tag_names": {"oldt": "Old Tag"},
+        }
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "canonical_scraper",
+                                  return_value=("test", "https://example.com/v")), \
+                mock.patch.object(plugin.core, "scrape_scene_results",
+                                  return_value=([{
+                                      "title": "Result",
+                                      "performers": [{"name": "Unseen"}],
+                                      "tags": [{"name": "Unseen Tag"}],
+                                  }], "", 0)), \
+                mock.patch.object(plugin, "scene_existing",
+                                  return_value=existing), \
+                mock.patch.object(plugin.core, "resolve_entity",
+                                  side_effect=fake_resolve), \
+                mock.patch.object(plugin.core, "graphql",
+                                  side_effect=fake_graphql), \
+                mock.patch.object(plugin, "append_apply_history"):
+            result = plugin.apply_selected({}, {
+                "scene_id": "42", "scraper": "test", "title": "x",
+                "url": "https://example.com/v",
+                "fields": ["performers", "tags"],
+                "performers": ["New Performer"],
+                "tags": ["New Tag"],
+            })
+
+        update = captured["input"]
+        # The fresh scrape's unseen values are ignored: the reviewed list is
+        # the complete result, not an addition to the scene.
+        self.assertEqual(update["performer_ids"], ["p2"])
+        self.assertEqual(update["tag_ids"], ["t2"])
+        self.assertEqual(result["changes"]["performers_removed"],
+                         ["Old Performer"])
+        self.assertEqual(result["changes"]["tags_removed"], ["Old Tag"])
 
 
 class ClearCoverTests(unittest.TestCase):
@@ -958,6 +1021,54 @@ class KeepAsIsTests(unittest.TestCase):
         self.assertFalse(item.get("kept_at"))
 
 
+class ClearCurrentRevisionTests(unittest.TestCase):
+    """Clearing data must hand the UI a revision it can Keep Current from."""
+
+    def setUp(self):
+        for path in (plugin.SCAN_STATE_PATH, plugin.APPLIED_PATH,
+                     plugin.SKIPPED_PATH, plugin.SCENE_OVERRIDES_PATH):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+
+    def test_clear_current_returns_refreshed_revision(self):
+        from unittest import mock
+        plugin.save_scan_state({
+            "items": {"42": {
+                "status": "applied",
+                "preview": {"rev": "18f0000000000000-1",
+                             "candidates": []},
+            }},
+            "order": ["42"], "applied": ["42"],
+        })
+        saved = {"id": "42", "title": "", "urls": []}
+
+        def fake_graphql(base_url, query, variables=None, timeout=60):
+            if "sceneUpdate" in query:
+                return {"data": {"sceneUpdate": {"id": "42"}}}
+            return {"data": {"findScene": {"paths": {"screenshot": ""}}}}
+
+        with mock.patch.object(plugin.core, "load_config", return_value={}), \
+                mock.patch.object(plugin, "scene_existing",
+                                  return_value={"urls": []}), \
+                mock.patch.object(plugin.core, "graphql",
+                                  side_effect=fake_graphql), \
+                mock.patch.object(plugin, "get_scene", return_value=saved), \
+                mock.patch.object(plugin, "screenshot_probe",
+                                  return_value={"etag": "", "length": "",
+                                                "error": "offline"}):
+            result = plugin.clear_current({}, {"scene_id": "42"})
+
+        stored_rev = (plugin.load_scan_state()["items"]["42"]
+                      ["preview"]["rev"])
+        # The item is returned to review, which stamps a new revision; the UI
+        # must be told it so a Keep Current from the open pane is accepted.
+        self.assertTrue(stored_rev)
+        self.assertNotEqual(stored_rev, "18f0000000000000-1")
+        self.assertEqual(result["preview_rev"], stored_rev)
+
+
 class StalePreviewApplyTests(unittest.TestCase):
     def test_apply_from_replaced_preview_is_rejected(self):
         from unittest import mock
@@ -1187,28 +1298,94 @@ class ReturnToReviewTests(unittest.TestCase):
         self.assertNotIn("tried_scrapers", state["items"]["42"]["preview"])
 
 
+class ScanStatusSearchTermsTests(unittest.TestCase):
+    """The Current Queue shows what the scrapers were asked for."""
+
+    def setUp(self):
+        for name in ("state.json", "applied.json", "skipped.json",
+                     "queue.json"):
+            path = Path(TMP.name) / name
+            if path.exists():
+                path.unlink()
+
+    def _status_item(self, item, **state_extra):
+        plugin.atomic_json_write(plugin.SCAN_STATE_PATH, {
+            "order": ["42"],
+            "items": {"42": {"id": "42", **item}},
+            **state_extra,
+        })
+        status = plugin.scan_status({}, {})
+        return next(row for row in status["items"] if row["id"] == "42")
+
+    def test_preview_search_terms_are_exposed(self):
+        entry = self._status_item({
+            "title": "Scene Title",
+            "file": "Scene.File.mp4",
+            "preview": {
+                "source_title": "Search Title",
+                "source_url": "https://example.com/watch/1",
+            },
+        })
+        self.assertEqual(entry["search_title"], "Search Title")
+        self.assertEqual(entry["search_url"], "https://example.com/watch/1")
+
+    def test_unscanned_item_falls_back_to_filename_title(self):
+        entry = self._status_item({
+            "title": "",
+            "file": "Some_Scene_Name.mp4",
+            "preview": None,
+        })
+        self.assertEqual(entry["search_title"], "Some Scene Name")
+        self.assertEqual(entry["search_url"], "")
+
+    def test_unscanned_item_uses_current_title_for_a_normal_scan(self):
+        entry = self._status_item({
+            "title": "Current Scraped Title",
+            "file": "Some_Scene_Name.mp4",
+            "preview": None,
+        })
+        self.assertEqual(entry["search_title"], "Current Scraped Title")
+
+    def test_unscanned_item_uses_filename_for_a_filename_only_scan(self):
+        entry = self._status_item({
+            "title": "Current Scraped Title",
+            "file": "Some_Scene_Name.mp4",
+            "preview": None,
+        }, last_args={"filename_only": True, "prefer_filename": True})
+        # A filename-only scan will search the file name, not the current title.
+        self.assertEqual(entry["search_title"], "Some Scene Name")
+
+    def test_unscanned_item_uses_filename_when_scan_prefers_filename(self):
+        entry = self._status_item({
+            "title": "Current Scraped Title",
+            "file": "Some_Scene_Name.mp4",
+            "preview": None,
+        }, last_args={"prefer_filename": True})
+        self.assertEqual(entry["search_title"], "Some Scene Name")
+
+    def test_applied_item_keeps_the_current_scene_title(self):
+        entry = self._status_item({
+            "title": "Current Scene Title",
+            "file": "Scene.File.mp4",
+            "preview": {"source_title": "Old Search"},
+        })
+        # scan_status reports the scene title separately for applied rows.
+        self.assertEqual(entry["title"], "Current Scene Title")
+
+
 class PreviewDriftWarningTests(unittest.TestCase):
     def _warnings(self, scene, reviewed, **overrides):
         options = {
             "fields": {"title", "tags", "performers", "urls", "studio"},
-            "excluded_tags": set(),
-            "excluded_performers": set(),
-            "extra_tags": [],
-            "extra_performers": [],
             "extra_urls": [],
-            "add_tags": True,
-            "add_performers": True,
             "manual_values": {},
             "manual_studio": "",
         }
         options.update(overrides)
         return plugin.preview_drift_warnings(
-            scene, reviewed, options["fields"],
-            options["excluded_tags"], options["excluded_performers"],
-            options["extra_tags"], options["extra_performers"],
-            options["extra_urls"], options["add_tags"],
-            options["add_performers"], options["manual_values"],
-            options["manual_studio"], options.get("existing"))
+            scene, reviewed, options["fields"], options["extra_urls"],
+            options["manual_values"], options["manual_studio"],
+            options.get("existing"))
 
     def _reviewed(self):
         return {
@@ -1235,35 +1412,28 @@ class PreviewDriftWarningTests(unittest.TestCase):
         }
         warnings = self._warnings(scene, self._reviewed())
         joined = " | ".join(warnings)
-        self.assertIn("New Tag", joined)
-        self.assertIn("New Performer", joined)
+        # Tags and performers are written from the reviewed list, so a fresh
+        # scrape cannot introduce them unseen.
+        self.assertNotIn("New Tag", joined)
+        self.assertNotIn("New Performer", joined)
         self.assertIn("https://other/scene/2", joined)
         self.assertIn("title changed", joined)
         self.assertIn("studio changed", joined)
 
-    def test_exclusions_and_manual_values_are_not_warnings(self):
+    def test_manual_values_are_not_warnings(self):
         scene = self._reviewed()
         scene["title"] = "Manually Typed"
-        scene["tags"].append({"name": "Excluded"})
-        scene["performers"].append({"name": "Extra"})
         warnings = self._warnings(
             scene, self._reviewed(),
-            excluded_tags={plugin.core.name_key("Excluded")},
-            extra_performers=["Extra"],
             manual_values={"title": "Manually Typed"})
         self.assertEqual(warnings, [])
 
     def test_values_already_on_the_scene_are_not_drift(self):
         scene = self._reviewed()
-        scene["tags"].append({"name": "Already On Scene"})
         scene["urls"].append("https://existing/scene")
         warnings = self._warnings(
             scene, self._reviewed(),
-            existing={
-                "tag_names": {"1": "Already On Scene"},
-                "performer_names": {},
-                "urls": ["https://existing/scene"],
-            })
+            existing={"urls": ["https://existing/scene"]})
         self.assertEqual(warnings, [])
 
     def test_no_review_snapshot_is_quiet(self):
@@ -1433,6 +1603,44 @@ class XScrapePackageTests(unittest.TestCase):
         self.assertEqual(result["status"]["available"], 2)
 
 
+class TagAnnotationTests(unittest.TestCase):
+    def test_alias_matches_collapse_to_one_canonical_tag(self):
+        from unittest import mock
+        candidate = {
+            "studio": {},
+            "performers": [],
+            "tags": [
+                {"name": "Babe"},
+                {"name": "Babes"},
+                {"name": "Group"},
+                {"name": "GroupSex"},
+                {"name": "Hardcore"},
+            ],
+        }
+        matched = {
+            "Babe": {"id": "29", "name": "Babes"},
+            "Babes": {"id": "29", "name": "Babes"},
+            "Group": {"id": "95", "name": "Group Sex"},
+            "GroupSex": {"id": "95", "name": "Group Sex"},
+            "Hardcore": None,
+        }
+
+        def fake_find(base_url, entity, name, timeout, index=None):
+            return matched.get(name)
+
+        with mock.patch.object(plugin.core, "find_one",
+                               side_effect=fake_find):
+            plugin.annotate_candidate(
+                "http://stash", candidate, {}, 5, {})
+
+        names = [tag["name"] for tag in candidate["tags"]]
+        self.assertEqual(names, ["Babes", "Group Sex", "Hardcore"])
+        self.assertEqual(len(candidate["tag_matches"]), 3)
+        hardcore = next(entry for entry in candidate["tag_matches"]
+                        if entry["name"] == "Hardcore")
+        self.assertTrue(hardcore["will_create"])
+
+
 class PriorityDefaultTests(unittest.TestCase):
     def test_new_xscrape_scraper_joins_the_third_pass(self):
         config = {"priority": {"xscrape": ["old"]}}
@@ -1589,6 +1797,7 @@ class QueueTests(unittest.TestCase):
                 mock.patch.object(plugin, "apply_selected",
                                   side_effect=fake_apply), \
                 mock.patch.object(plugin, "mark_scene_status"), \
+                mock.patch.object(plugin, "QUEUE_IDLE_EXIT_SECONDS", 0), \
                 mock.patch.object(plugin, "QUEUE_WORKER_LOCK_PATH",
                                   Path(TMP.name) / "worker.lock"):
             result = plugin.queue_process({}, {})
@@ -1596,6 +1805,65 @@ class QueueTests(unittest.TestCase):
         # The queued apply only ran once the scan pass reported finished.
         self.assertEqual(result["processed"], 1)
         self.assertEqual(len(applied), 1)
+
+    def test_failed_apply_is_recorded_in_apply_history(self):
+        from unittest import mock
+
+        plugin.save_queue({"pid": None, "jobs": [{
+            "key": "job-1", "type": "apply", "sceneId": "42",
+            "status": "queued", "payload": {
+                "scene_id": "42", "scraper": "xnxx",
+                "fields": ["title", "tags"], "keep_as_is": False,
+            },
+        }]})
+
+        with mock.patch.object(plugin, "scan_task_running",
+                               return_value=False), \
+                mock.patch.object(plugin, "apply_selected",
+                                  side_effect=RuntimeError("sceneUpdate failed")), \
+                mock.patch.object(plugin, "mark_scene_status"), \
+                mock.patch.object(plugin, "QUEUE_IDLE_EXIT_SECONDS", 0), \
+                mock.patch.object(plugin, "QUEUE_WORKER_LOCK_PATH",
+                                  Path(TMP.name) / "worker.lock"):
+            result = plugin.queue_process({}, {})
+
+        self.assertEqual(result["processed"], 1)
+        job = plugin.load_queue()["jobs"][0]
+        self.assertEqual(job["status"], "error")
+        self.assertIn("sceneUpdate failed", job["error"])
+        entries = plugin.apply_history({}, {"scene_id": "42"})["entries"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["status"], "failed")
+        self.assertIn("sceneUpdate failed", entries[0]["error"])
+        self.assertEqual(entries[0]["action"], "apply")
+        self.assertEqual(entries[0]["fields"], ["tags", "title"])
+        self.assertEqual(entries[0]["queue_key"], "job-1")
+
+    def test_undo_ignores_failed_apply_entries(self):
+        from unittest import mock
+
+        plugin.append_apply_history({
+            "ts": "2026-01-01 00:00:00", "scene_id": "42",
+            "action": "apply", "before": {"title": "Old Title"},
+        })
+        plugin.append_apply_history({
+            "ts": "2026-01-01 00:00:10", "scene_id": "42",
+            "action": "apply", "status": "failed", "error": "boom",
+        })
+        captured = {}
+
+        def fake_graphql(base_url, mutation, variables, timeout=None):
+            captured.update(variables)
+            return {"data": {"sceneUpdate": {"id": "42"}}}
+
+        with mock.patch.object(plugin.core, "graphql",
+                               side_effect=fake_graphql), \
+                mock.patch.object(plugin, "mark_scene_status"), \
+                mock.patch.object(plugin, "clear_scene_override"), \
+                mock.patch.object(plugin, "refresh_stored_scene"):
+            plugin.undo_apply({}, {"scene_id": "42"})
+
+        self.assertEqual(captured["input"]["title"], "Old Title")
 
     def test_sigusr1_sets_the_drain_flag(self):
         import signal as signal_module
@@ -1718,6 +1986,7 @@ class QueueTests(unittest.TestCase):
                                return_value=False), \
                 mock.patch.object(plugin, "deepen", side_effect=fake_deepen), \
                 mock.patch.object(plugin, "update_deep_request"), \
+                mock.patch.object(plugin, "QUEUE_IDLE_EXIT_SECONDS", 0), \
                 mock.patch.object(plugin, "QUEUE_WORKER_LOCK_PATH",
                                   Path(TMP.name) / "worker.lock"), \
                 mock.patch.object(plugin, "SCRAPE_QUEUE_WORKER_LOCK_PATH",
@@ -1758,6 +2027,126 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(result["processed"], 0)
         self.assertEqual(apply_calls, [])
         self.assertEqual(plugin.load_queue()["jobs"][0]["status"], "queued")
+
+    def test_idle_worker_exits_after_the_idle_timeout(self):
+        from unittest import mock
+        plugin.save_queue({"pid": None, "scrape_pid": None, "jobs": []})
+        with mock.patch.object(plugin, "QUEUE_IDLE_EXIT_SECONDS", 0), \
+                mock.patch.object(plugin, "scan_task_running",
+                                  return_value=False), \
+                mock.patch.object(plugin, "QUEUE_WORKER_LOCK_PATH",
+                                  Path(TMP.name) / "idle-exit.lock"):
+            result = plugin.queue_process({}, {})
+        self.assertEqual(result["processed"], 0)
+        # The worker released the lane and no longer owns the queue.
+        self.assertIsNone(plugin.load_queue()["pid"])
+
+    def test_idle_worker_claims_a_job_queued_while_waiting(self):
+        from unittest import mock
+        plugin.save_queue({"pid": None, "scrape_pid": None, "jobs": []})
+        clock = [1000.0]
+        enqueued = []
+        applied = []
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            if not enqueued:
+                enqueued.append(True)
+                clock[0] += 3
+                data = plugin.load_queue()
+                data["jobs"].append({
+                    "key": "job-1", "type": "apply", "sceneId": "42",
+                    "status": "queued", "payload": {"scene_id": "42"},
+                })
+                plugin.save_queue(data)
+            else:
+                # Jump past the idle deadline after the job finishes.
+                clock[0] += 200
+
+        def fake_apply(connection, payload):
+            applied.append(payload)
+            return {"changes": {}}
+
+        with mock.patch.object(plugin, "QUEUE_IDLE_EXIT_SECONDS", 120), \
+                mock.patch.object(plugin, "QUEUE_IDLE_POLL_SECONDS", 3), \
+                mock.patch.object(plugin.time, "monotonic", fake_monotonic), \
+                mock.patch.object(plugin.time, "sleep", fake_sleep), \
+                mock.patch.object(plugin, "scan_task_running",
+                                  return_value=False), \
+                mock.patch.object(plugin, "apply_selected",
+                                  side_effect=fake_apply), \
+                mock.patch.object(plugin, "mark_scene_status"), \
+                mock.patch.object(plugin, "QUEUE_WORKER_LOCK_PATH",
+                                  Path(TMP.name) / "idle-poll.lock"):
+            result = plugin.queue_process({}, {})
+
+        self.assertEqual(result["processed"], 1)
+        self.assertEqual([payload["scene_id"] for payload in applied], ["42"])
+
+    def test_ensure_queue_runners_starts_sleeping_lanes_with_work(self):
+        from unittest import mock
+        plugin.save_queue({"pid": None, "scrape_pid": None, "jobs": [
+            {"key": "a", "type": "apply", "status": "queued"},
+            {"key": "b", "type": "deepen", "status": "queued"},
+        ]})
+        spawned = []
+
+        def fake_spawn(connection, lane):
+            spawned.append(lane)
+            return {"started": True, "pid": 1}
+
+        with mock.patch.object(plugin, "queue_worker_running",
+                               return_value=False), \
+                mock.patch.object(plugin, "_spawn_queue_worker",
+                                  side_effect=fake_spawn):
+            plugin.ensure_queue_runners({})
+            # A second poll inside the cooldown must not spawn duplicates.
+            plugin.ensure_queue_runners({})
+
+        self.assertEqual(sorted(spawned), ["apply", "scrape"])
+
+    def test_ensure_queue_runners_skips_a_running_lane(self):
+        from unittest import mock
+        plugin.save_queue({"pid": None, "scrape_pid": None, "jobs": [
+            {"key": "a", "type": "apply", "status": "queued"},
+            {"key": "b", "type": "deepen", "status": "queued"},
+        ]})
+        spawned = []
+
+        def fake_spawn(connection, lane):
+            spawned.append(lane)
+            return {"started": True, "pid": 1}
+
+        with mock.patch.object(plugin, "queue_worker_running",
+                               side_effect=lambda lane: lane == "apply"), \
+                mock.patch.object(plugin, "_spawn_queue_worker",
+                                  side_effect=fake_spawn):
+            plugin.ensure_queue_runners({})
+
+        self.assertEqual(spawned, ["scrape"])
+
+    def test_scan_status_restarts_a_sleeping_runner(self):
+        from unittest import mock
+        plugin.save_queue({"pid": None, "scrape_pid": None, "jobs": [
+            {"key": "a", "type": "apply", "status": "queued"},
+        ]})
+        spawned = []
+
+        def fake_spawn(connection, lane):
+            spawned.append(lane)
+            return {"started": True, "pid": 1}
+
+        with mock.patch.object(plugin, "queue_worker_running",
+                               return_value=False), \
+                mock.patch.object(plugin, "_spawn_queue_worker",
+                                  side_effect=fake_spawn):
+            status = plugin.scan_status({}, {})
+
+        self.assertEqual(spawned, ["apply"])
+        # The response already reflects the lane as starting, not SLEEPING.
+        self.assertTrue(status["queue_running"])
 
     def test_queue_start_spawns_one_worker_per_lane(self):
         from unittest import mock
@@ -2230,6 +2619,49 @@ class FolderListTests(unittest.TestCase):
                 plugin.folder_list({}, {"path": "/nope"})
 
 
+class ScanResumeSearchModeTests(unittest.TestCase):
+    def test_resume_keeps_saved_filename_only_search_mode(self):
+        from unittest import mock
+        captured = {}
+        rows = [{"id": "1", "title": "Current Scraped Title",
+                 "file": "Original_File.mp4",
+                 "path": "/media/Original_File.mp4"}]
+        existing = {
+            "order": ["1"],
+            "items": {},
+            "last_args": {"filename_only": True, "prefer_filename": True},
+        }
+
+        def fake_preview(base_url, current, config, args, progress=None):
+            captured.update(args)
+            return {"candidates": []}
+
+        with mock.patch.object(plugin, "load_scan_state",
+                               return_value=dict(existing)), \
+                mock.patch.object(plugin, "save_scan_state"), \
+                mock.patch.object(plugin, "applied_scene_ids",
+                                  return_value=set()), \
+                mock.patch.object(plugin, "bulk_list", return_value={
+                    "items": rows, "requested": 1, "total": 1,
+                    "scope": "all", "folder": ""}), \
+                mock.patch.object(plugin, "get_scene", return_value={
+                    "id": "1", "title": "Current Scraped Title", "urls": [],
+                    "files": [{"path": "/media/Original_File.mp4"}],
+                    "organized": False}), \
+                mock.patch.object(plugin, "preview_scene",
+                                  side_effect=fake_preview), \
+                mock.patch.object(plugin, "append_history"), \
+                mock.patch.object(plugin, "clear_scene_override"), \
+                mock.patch.object(plugin.core, "load_config",
+                                  return_value={}):
+            plugin.scan({}, {"resume": 1})
+
+        # A resume sends only ``resume``; the saved filename-only mode must
+        # survive into the scraper search instead of using the current title.
+        self.assertTrue(captured.get("filename_only"))
+        self.assertTrue(captured.get("prefer_filename"))
+
+
 class ScanWarningTests(unittest.TestCase):
     def test_short_result_set_records_a_scan_warning(self):
         from unittest import mock
@@ -2259,6 +2691,11 @@ class ScanWarningTests(unittest.TestCase):
 
         self.assertIn("Only 1 of 5", saved.get("scan_warning", ""))
         self.assertIn("9 matched", saved.get("scan_warning", ""))
+        # A preview with no candidates must be stored as no_match, not error
+        # (the scan-result log used to index candidates[0] unconditionally).
+        item = saved["items"]["1"]
+        self.assertEqual(item["status"], "no_match")
+        self.assertEqual(item["error"], "")
 
 
 class RefreshStoredSceneTests(unittest.TestCase):
@@ -2301,6 +2738,116 @@ class RefreshStoredSceneTests(unittest.TestCase):
         self.assertNotIn("thumbnail_job", preview)
         self.assertNotIn("thumbnail_etag_before", preview)
         self.assertEqual(item["title"], "New Title")
+
+
+class WorkerLogForwardingTests(unittest.TestCase):
+    """Worker output is replayed into Stash's log stream on plugin calls."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.offsets = self.tmp / "worker-log-offsets.json"
+        self.logs = {
+            "apply": self.tmp / "queue-worker.log",
+            "scrape": self.tmp / "queue-scraper.log",
+        }
+        env = mock.patch.dict(os.environ, {
+            plugin.QUEUE_LANE_LOG_ENV["apply"]: str(self.logs["apply"]),
+            plugin.QUEUE_LANE_LOG_ENV["scrape"]: str(self.logs["scrape"]),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        offsets = mock.patch.object(
+            plugin, "WORKER_LOG_OFFSETS_PATH", self.offsets)
+        offsets.start()
+        self.addCleanup(offsets.stop)
+
+    def _run(self):
+        out = io.StringIO()
+        with redirect_stderr(out):
+            forwarded = plugin.forward_worker_logs()
+        return forwarded, out.getvalue()
+
+    def _append(self, lane, text):
+        with self.logs[lane].open("a", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_first_call_skips_existing_history(self):
+        self._append("apply", "[ScrapeOrchestrator] old line\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 0)
+        self.assertEqual(out, "")
+        sizes = json.loads(self.offsets.read_text(encoding="utf-8"))
+        self.assertEqual(sizes["apply"], self.logs["apply"].stat().st_size)
+
+    def test_new_lines_are_forwarded_once_with_lane_tag(self):
+        self._run()
+        self._append("apply", "[ScrapeOrchestrator] apply scene=1 changes: {}\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 1)
+        self.assertEqual(
+            out, "[ScrapeOrchestrator] queue apply: apply scene=1 changes: {}\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 0)
+        self.assertEqual(out, "")
+
+    def test_both_lanes_are_forwarded(self):
+        self._run()
+        self._append("apply", "[ScrapeOrchestrator] applied\n")
+        self._append("scrape", "[ScrapeOrchestrator] scraped\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 2)
+        self.assertIn("[ScrapeOrchestrator] queue apply: applied\n", out)
+        self.assertIn("[ScrapeOrchestrator] queue scrape: scraped\n", out)
+
+    def test_progress_markers_are_consumed_but_not_replayed(self):
+        self._run()
+        self._append("apply", "\x01p\x020.500\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 0)
+        self.assertEqual(out, "")
+        sizes = json.loads(self.offsets.read_text(encoding="utf-8"))
+        self.assertEqual(sizes["apply"], self.logs["apply"].stat().st_size)
+
+    def test_partial_line_waits_for_its_newline(self):
+        self._run()
+        self._append("apply", "partial")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 0)
+        self.assertEqual(out, "")
+        self._append("apply", " done\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 1)
+        self.assertEqual(
+            out, "[ScrapeOrchestrator] queue apply: partial done\n")
+
+    def test_truncated_log_restarts_from_the_beginning(self):
+        self._append("apply", "[ScrapeOrchestrator] before truncate\n")
+        self._run()
+        self.logs["apply"].write_text("", encoding="utf-8")
+        self._append("apply", "[ScrapeOrchestrator] fresh\n")
+        forwarded, out = self._run()
+        self.assertEqual(forwarded, 1)
+        self.assertEqual(out, "[ScrapeOrchestrator] queue apply: fresh\n")
+
+    def test_line_cap_continues_on_the_next_call(self):
+        self._run()
+        self._append("apply", "".join(
+            f"[ScrapeOrchestrator] line {index}\n" for index in range(5)))
+        with mock.patch.object(plugin, "WORKER_LOG_MAX_LINES", 2):
+            forwarded, _ = self._run()
+            self.assertEqual(forwarded, 2)
+            forwarded, _ = self._run()
+            self.assertEqual(forwarded, 2)
+            forwarded, _ = self._run()
+            self.assertEqual(forwarded, 1)
+
+    def test_oversized_line_is_emitted_in_pieces(self):
+        self._run()
+        self._append("apply", "x" * 40)
+        with mock.patch.object(plugin, "WORKER_LOG_MAX_BYTES", 16):
+            forwarded, out = self._run()
+        self.assertEqual(forwarded, 1)
+        self.assertTrue(out.startswith("[ScrapeOrchestrator] queue apply: x"))
 
 
 if __name__ == "__main__":

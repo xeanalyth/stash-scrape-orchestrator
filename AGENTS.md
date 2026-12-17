@@ -201,13 +201,10 @@ shapes.
   "url": "https://the-matching-scene-url",
   "fields": ["title", "urls", "tags", "performers"],
   "organized": false,
-  "excluded_performers": ["Name"],
-  "excluded_tags": ["Tag Name"],
-  "exclude_studio": false,
-  "add_tags": true,
-  "add_performers": true,
-  "delete_tags": ["tag-id"],
-  "delete_performers": ["performer-id"]
+  "performers": ["Name", "Another Name"],
+  "tags": ["Tag Name", "Another Tag"],
+  "delete_urls": ["https://old.example/scene"],
+  "exclude_studio": false
 }
 ```
 
@@ -217,23 +214,32 @@ shapes.
   now has a different revision (a new scan or dig replaced it), so an older
   field selection can never be applied to newer results. Jobs without the
   field (older queue entries, the scene-page panel) skip the check.
-- `add_tags` / `add_performers` are false when the reviewer only wants
-  deletions. Otherwise a delete-only action would also add the scraper's
-  whole tag/performer list.
-- `delete_*` receive Stash IDs from the current scene.
+  `clear_current` returns the item to review, which stamps a new revision, so
+  its reply includes that `preview_rev`; the review pane adopts it and a
+  following **Keep Current** is not mistaken for a stale selection.
+- `tags` and `performers` are the exact reviewed result: the current values
+  kept, the selected candidate's values, and manual additions, with removals
+  already applied. `sceneUpdate` replaces the whole list, so apply never merges
+  a fresh scrape result into the scene and there are no include/exclude lists.
+  An empty list clears that field. Keep Current sends the current-side list;
+  Apply Proposed sends the proposed-side list.
+- If `tags`/`performers` is absent (an older queued job or a cached UI bundle),
+  that block is left untouched and logged. It is never interpreted as a clear.
 - After the re-scrape, the apply compares the result with the stored preview
-  candidate. Tags, performers or URLs the reviewer never saw, and scalars or a
-  studio that changed, are returned as `warnings`, logged, stored in apply
-  history and shown as a ⚠ on the Current Queue row. This warns but never
-  blocks; `preview_rev` still rejects a preview that was replaced entirely.
+  candidate. URLs the reviewer never saw, and scalars or a studio that
+  changed, are returned as `warnings`, logged, stored in apply history and
+  shown as a ⚠ on the Current Queue row. Tags and performers cannot drift:
+  they come only from the approved list. This warns but never blocks;
+  `preview_rev` still rejects a preview that was replaced entirely.
 - Manual values (the review's edit controls, and **Keep Current**): send the
   touched fields in `fields` plus `manual_values` (`title`, `code`, `details`,
-  `date`), `manual_studio`, `extra_performers`, `extra_tags`, `extra_urls` and
-  `delete_*`. `keep_as_is: true` marks the pass as a keep in history and on
-  the item. `allow_empty_manual: true` lets an empty `manual_values` entry
-  clear that field instead of falling back to the scraper value;
-  `clear_studio: true` clears the studio. **Keep Current** sends no scraper,
-  so the merge starts from what the scene already has.
+  `date`), `manual_studio`, `extra_urls` and `delete_urls`. Manual tag and
+  performer additions are folded into the final `tags`/`performers` lists.
+  `keep_as_is: true` marks the pass as a keep in history and on the item.
+  `allow_empty_manual: true` lets an empty `manual_values` entry clear that
+  field instead of falling back to the scraper value; `clear_studio: true`
+  clears the studio. **Keep Current** sends no scraper, so the lists are built
+  from what the scene already has.
 
 ## Scan and review state
 
@@ -244,6 +250,9 @@ State lives beside the installed plugin:
 - `skipped.json` — scene IDs ignored; used to mark items done in a scan.
 - `deleted.json` — scene IDs destroyed through Delete; never shown in the
   review pane, only in Current Queue.
+- `worker-log-offsets.json` — bytes already replayed from each lane's worker
+  log into Stash's log stream. Deleting it makes the next plugin call resume at
+  the end of the existing worker logs (old history is not replayed).
 
 The separate `applied.json` / `skipped.json` / `deleted.json` files exist
 because a scan task holds its own in-memory state and rewrites
@@ -305,12 +314,14 @@ shows a **+** that opens the same editor), URLs and
 tags/performers are removed by clicking their pill or **×**, and new ones are
 added with the row's **+** control. The Performers and Tags rows also have a
 **+** on the Current side: what you type there appears as a pill in the Current
-column (and in the proposed result, since it still has to be written to the
-scene), rather than only in the Proposed column. Pressing **Keep Current** with
+column only (it is still sent to apply through the `extra_*` list so it gets
+written to the scene), never echoed on the Proposed side. Typed tags are
+checked against Stash and the pill shows MATCH for an existing tag or
+will create for a new one. Pressing **Keep Current** with
 no edits
 just logs a keep pass (no scraper hit), with `action: "keep"` and a
-before-snapshot. With edits it queues an apply of exactly those current-side
-values (no scraper, so the merge starts from what Stash already has): edited
+before-snapshot. With edits it applies those current-side values in the
+foreground (no scraper, so the merge starts from what Stash already has): edited
 scalars go as manual values (clearing a field writes an empty value), the
 studio is created/kept/cleared, and additions/removals use the extra/delete
 lists. When the scene is not organised yet, **Keep Current** first asks
@@ -409,8 +420,13 @@ time. This is verified working; `resolve_entity` creates both.
 ## Merge semantics
 
 - **URLs**: union existing + scraper URLs, order preserved.
-- **Performers**: union existing + scrape, minus requested deletions.
-- **Tags**: union existing + scrape, minus requested deletions.
+- **Performers**: exact reviewed list from the payload; the scene's list is
+  replaced (empty clears).
+- **Tags**: exact reviewed list from the payload; the scene's list is replaced
+  (empty clears).
+- Tags and performers are never re-read from the apply-time scrape and never
+  merged with the scene's current list, so values the reviewer did not see
+  cannot be written.
 - Scalar fields (title, code, date, details) replace only when ticked and only
   when the scraper returned a value.
 - Cover replaces only when the scraper thumbnail is selected. If Stash cannot
@@ -523,7 +539,10 @@ Full-page route: `/scrapeorchestrator`.
   tags/performers appear as plain pills (no KEPT/DELETE badge) and stay on the
   scene by default; the Proposed side shows them as kept.
 - Tag/performer row ticks mean the Proposed column is the result: everything
-  shown there is kept, everything removed there is not applied.
+  shown there is kept, everything removed there is not applied. Apply sends
+  that exact list and the backend replaces the scene's list with it; there is
+  no separate include/exclude payload. **Keep Current** does the same with the
+  Current column's list.
 - URL row is one URL per line, truncated with hover title, matching URLs
   green, new URLs with a **NEW** badge. Every URL is a link that opens in a
   new window/tab.
@@ -580,14 +599,18 @@ Full-page route: `/scrapeorchestrator`.
 - Scrapers that cannot handle the requested input are skipped without a
   request: title searches use `NAME` (query) or `FRAGMENT` scrapers, URL
   searches require `URL` support.
-- Applies are queued and processed one at a time in the background. Queueing
-  an item advances to the next immediately; its Current Queue row shows
-  `pending` while queued, `Applying` while it runs and `Applied`/`Failed`
-  afterwards. Failed jobs show **Retry** and **Go to item**, which jumps back
-  to that review entry. The button for a queued item reads
-  **Queued**/**Applying** and is disabled; other items can still be queued.
-- After a queued apply finishes, the scene stays in the list marked
-  `DONE · APPLIED`; queueing advances to the next unactioned item.
+- Apply, Keep Current, Clear, Delete, Undo, Ignore and other metadata actions
+  run in the foreground when their button is clicked. The button changes
+  immediately (`Applying…`/`Organising…`, `Keeping…`, `Clearing…`, `Deleting…`,
+  `Undoing…`, ...) and is disabled while the request runs. The after-action
+  (refresh the queue/review data and advance) waits for the plugin operation to
+  finish. A failed foreground action leaves the reviewer on the scene and shows
+  the error; it does not advance.
+- Only scrapes (scan and dig/deepen jobs) use the background queue now. The
+  apply lane/worker and queue endpoints remain in the backend for now while
+  the scrape-only queue is being tested.
+- After a foreground apply succeeds, the scene stays in the list marked
+  `DONE · APPLIED` and the UI advances to the next unactioned item.
 
 ## Logging
 
@@ -612,6 +635,18 @@ counts. Every apply logs:
 - before/after counts plus added/removed names;
 - the exact `sceneUpdate` input (cover image excluded) and the result.
 
+The detached apply/scrape workers write to their lane logs
+(`queue-worker.log` / `queue-scraper.log`) because they outlive the plugin
+process that spawned them. So that their output still reaches `docker logs`,
+every plugin operation first replays new worker lines from both lane logs to
+stderr, prefixed as `[ScrapeOrchestrator] queue <lane>:`. The UI's two-second
+`scan_status` poll makes this near-real-time while the review page is open;
+without polling, lines appear on the next plugin call. `worker-log-offsets.json`
+tracks how far each log has been replayed, complete lines only are forwarded,
+progress control bytes are dropped, and each call replays at most 200 lines /
+64 KiB so a long-idle backlog cannot burst. A `queue_process` worker never
+replays its own lane logs (its stderr is the file it would append to).
+
 Apply returns a `changes` object:
 
 ```json
@@ -634,25 +669,36 @@ Inspect the plugin's own log stream directly from the Stash container:
 docker logs --since 30m <stash-container> 2>&1 | grep -F '[Plugin / Scrape Orchestrator]'
 ```
 
-## Durable apply/dig queue
+## Durable scrape queue (apply lane retained)
 
-Apply and dig jobs live in `plugin/queue.json`, not just in the browser.
+Scan and dig jobs live in `plugin/queue.json`, not just in the browser.
 `queue_enqueue` adds a job; `queue_start` spawns the detached workers
 (`python3 ScrapeOrchestrator.py` in `queue_process` mode, each in its own
 session) and returns immediately. Because a worker is not a Stash task, it
 does not occupy Stash's single job slot, so screenshots and other Stash jobs
-can run while applies/digs are processing. The **Process queue** Stash task
-also just calls `queue_start`. The UI polls `scan_status.queue` and starts the
+can run while digs/scans are processing. The **Process queue** Stash task also
+just calls `queue_start`. The UI polls `scan_status.queue` and starts the
 workers after enqueueing (with a short throttle). Queued/running jobs survive
 a page refresh and are hidden from the active review list.
+
+Apply/update/clear/delete/undo actions do **not** use the queue: the UI calls
+the `apply`/`clear_current`/`delete_scene`/`undo_apply` plugin operations
+directly in the foreground and waits for the result before refreshing and
+advancing. The backend apply lane and queue job type remain for now while the
+scrape-only queue is being tested.
 
 The queue is split into two independent lanes, each with its own worker, lock
 and log:
 
-- **apply** — processes `apply` jobs (writes back to Stash). Lock
-  `queue-worker.lock`, log `queue-worker.log`, pid in `queue.pid`.
+- **apply** — retained backend lane that can still process legacy `apply`
+  jobs (writes back to Stash). Lock `queue-worker.lock`, log
+  `queue-worker.log`, pid in `queue.pid`.
 - **scrape** — processes `deepen` and `scan` jobs (scraper traffic only). Lock
   `queue-scraper.lock`, log `queue-scraper.log`, pid in `queue.scrape_pid`.
+
+Both lane logs are mirrored into Stash's log stream by `forward_worker_logs`
+(see **Logging**), so `docker logs` shows worker output alongside the plugin's
+own lines.
 
 This lets queued applies keep completing while a long scrape phase is still
 running, and vice versa. Each worker only claims jobs for its lane. All
@@ -670,14 +716,22 @@ scan job or stops the running one.
 `queue_state`/`scrape_queue_state` (`running`, `busy`, `stuck`, `active`,
 `applying`) for the tab-row buttons. The **Apply Queue** and **Scrape Queue**
 buttons sit at the right of the Review/Settings row and show `IDLE`/`BUSY`/
-`STUCK`. A lane is red only while an `applying` job has been running for
-more than five minutes (`QUEUE_STUCK_SECONDS`); an idle lane stays green even
-if its worker has exited. Clicking a red button calls `queue_restart` for that
-lane: it stops the old worker (SIGTERM
+`SLEEPING`/`STUCK`. A lane is red only while an `applying` job has been running
+for more than five minutes (`QUEUE_STUCK_SECONDS`); an alive but empty lane is
+green **IDLE**, and a lane whose worker has exited is grey **SLEEPING**. Clicking
+a red button calls `queue_restart` for that lane: it stops the old worker (SIGTERM
 then SIGKILL), marks an interrupted `applying` job as `error` (never silently
 reruns a partial apply), clears the lane pid, and starts the workers again.
 Each worker holds its lane's exclusive lock for its lifetime, so concurrent
 `queue_start` calls cannot spawn parallel workers for the same lane.
+
+A worker with nothing to claim waits up to `QUEUE_IDLE_EXIT_SECONDS` (two
+minutes), polling every `QUEUE_IDLE_POLL_SECONDS`, then exits and releases its
+lock. It exits at once when it has no work for its lane but the other lane still
+has queued jobs. Every `scan_status` poll calls `ensure_queue_runners`, which
+restarts a sleeping lane that has queued jobs (subject to the
+`QUEUE_AUTO_START_SECONDS` cooldown so a freshly spawned child can take its
+lock), so queued work never waits for a manual **Process queue** click.
 
 To stop a lane without failing the job in flight, send its worker `SIGUSR1`
 (`kill -USR1 <pid>` with the pid from `queue.json` / `queue.pid` or

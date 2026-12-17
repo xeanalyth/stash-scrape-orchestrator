@@ -41,6 +41,9 @@ plugin/queue-worker.lock
 plugin/queue-worker.log
 plugin/queue-scraper.lock
 plugin/queue-scraper.log
+plugin/worker-log-offsets.json
+plugin/worker-log-offsets.json.lock
+plugin/worker-log-offsets.json.mutex
 plugin/scan-state.json.mutex
 plugin/scraper-settings.json
 plugin/scraper-settings.json.lock

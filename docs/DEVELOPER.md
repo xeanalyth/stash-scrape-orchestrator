@@ -58,24 +58,31 @@ intentionally mirrors `plugin/orchestrator_core.py`; keep the two in sync.
 
 Apply and scrape jobs live in `plugin/queue.json`. They run in two detached
 worker processes, both started with `queue_start`: a **scrape** runner for
-scan/dig jobs and an **action** runner for applies. Neither uses Stash's job
-runner, so Stash's single job slot stays free for screenshots, metadata scans
-and other tasks. Keeping actions on their own runner means a queued apply is
-written quickly instead of waiting behind a long scrape.
+scan/dig jobs and an **apply** runner retained in the backend for now. The UI
+runs applies, clears, deletes, edits, undos and other metadata actions in the
+foreground, waiting for the result before refreshing and moving on; only
+scrapes are queued. Neither worker uses Stash's job runner, so Stash's single
+job slot stays free for screenshots, metadata scans and other tasks.
 
 The lanes have separate locks and logs: **apply** (`queue-worker.lock`,
 `queue-worker.log`) and **scrape** (`queue-scraper.lock`,
-`queue-scraper.log`). The First Scrape pass is a `scan` job in the scrape lane
-too: **Start scan** and the **Scan scenes** Stash task call `scan_enqueue`
-instead of running in Stash's job slot.
+`queue-scraper.log`). Stash stops reading a plugin's stderr when the process
+that spawned the worker exits, so the plugin replays new lane-log lines to
+stderr on each operation (tagged `[ScrapeOrchestrator] queue <lane>:`) and
+tracks progress in `worker-log-offsets.json`; that puts worker output in
+`docker logs` alongside the rest of Stash. The First Scrape pass is a `scan` job
+in the scrape lane too: **Start scan** and the **Scan scenes** Stash task call
+`scan_enqueue` instead of running in Stash's job slot.
 
 The **Apply Queue** and **Scrape Queue** buttons at the right of the
-Review/Settings row show `IDLE`/`BUSY`/`STUCK`. They turn red only while a job
-has been applying for more than five minutes (`QUEUE_STUCK_SECONDS`); an idle
-lane stays green even if its worker has exited. Clicking a red button calls
-`queue_restart` for that lane: it stops the old worker (SIGTERM then SIGKILL),
-marks an interrupted apply as `error` so a partial write is never silently
-retried, clears the lane PID and starts the workers again.
+Review/Settings row show `IDLE`/`BUSY`/`STUCK`. They stay in the UI while the
+worker/queue infrastructure is retained; new applies no longer enter the queue.
+They turn red only while a job has been running for more than five minutes
+(`QUEUE_STUCK_SECONDS`); an idle lane stays green even if its worker has exited.
+Clicking a red button calls `queue_restart` for that lane: it stops the old
+worker (SIGTERM then SIGKILL), marks an interrupted job as `error` so a partial
+write is never silently retried, clears the lane PID and starts the workers
+again.
 
 **Reset all** clears the review, history and queue, then stops both workers and
 starts fresh ones. It warns first when a lane is busy. The ignored in-flight
@@ -95,6 +102,7 @@ State files live beside the installed plugin:
 | `apply-history.jsonl` | One line per apply/keep/delete, with before snapshots. |
 | `scene-overrides.json` | Cleared-metadata snapshots and thumbnail overrides. |
 | `image-cache/` | Uuencoded candidate images, capped at 400 files. |
+| `worker-log-offsets.json` | How far each lane's worker log has been replayed into Stash's log stream. |
 
 Deleting `scan-state.json` resets the review. Deleting `applied.json` makes
 previously applied scenes eligible again. Ignored scenes intentionally return

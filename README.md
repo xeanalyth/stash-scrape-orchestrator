@@ -27,7 +27,7 @@ never edited directly.
   unwanted current values before applying.
 - Durable apply/scrape queue that survives refreshes, with apply history,
   undo, re-review and thumbnail regeneration.
-- Stale previews are rejected: an apply queued from a snapshot that a later
+- Stale previews are rejected: an apply sent from a snapshot that a later
   scan or scrape phase replaced will not be written.
 
 ## Quick Start
@@ -144,8 +144,11 @@ The full page at `/scrapeorchestrator` contains:
 - **Take new thumbnail** calls Stash's `sceneGenerateScreenshot`; the UI polls
   until the screenshot's ETag changes, so the browser never reuses the old
   cached cover.
-- Applies are queued and processed one at a time. Failed jobs show **Retry**
-  and **Go to item**.
+- Applies, clears, deletes, edits and undos run in the foreground when you
+  click the button: the button changes while the request runs and the page
+  waits for the result before refreshing and moving on. Failed applies show
+  the error in the review pane and Apply history. Scans and scrape phases
+  remain queued in the background.
 
 ## Apply semantics
 

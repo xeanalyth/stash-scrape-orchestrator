@@ -162,6 +162,26 @@ class RunTierSupportTests(unittest.TestCase):
         self.assertEqual(calls, [(1, 2), (2, 2)])
 
 
+class TagRulesTests(unittest.TestCase):
+    def test_no_tag_names_are_dropped_without_configuration(self):
+        self.assertEqual(core.normalize_tag("Hardcore"), "Hardcore")
+        self.assertEqual(core.normalize_tag("XXX"), "Xxx")
+        # Short tags are a separate, configurable rule.
+        self.assertIsNone(core.normalize_tag("HD"))
+        self.assertEqual(
+            core.normalize_tag("HD", {"allowed_short_tags": ["hd"]}), "HD")
+
+    def test_configured_denied_tags_are_dropped(self):
+        config = {"denied_tags": ["HD", "XXX", "Hardcore"]}
+        self.assertIsNone(core.normalize_tag("HD", config))
+        self.assertIsNone(core.normalize_tag("XXX", config))
+        self.assertIsNone(core.normalize_tag("Hardcore", config))
+
+    def test_configured_denied_tags_are_case_insensitive(self):
+        self.assertIsNone(core.normalize_tag(
+            "Hardcore", {"denied_tags": ["hardcore"]}))
+
+
 class PreviewBudgetTests(unittest.TestCase):
     def _config(self, **overrides):
         orchestrator = {

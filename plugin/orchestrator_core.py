@@ -73,10 +73,6 @@ SITE_SUFFIX_RE = re.compile(
 GENERIC_TITLE_RE = re.compile(
     r"(?i)\b(?:full[- ]length|xxx videos?|porn video|free porn|hd|4k|"
     r"watch online|full video|porn movie|sex video)\b")
-GENERIC_TAGS = {
-    "hd", "hardcore", "sex", "porn", "xxx", "video", "adult", "streaming",
-    "free", "movie", "scene", "clips", "clip", "exclusive", "new",
-}
 # Stash's own helpers are not site scrapers and must never be selected by the
 # orchestrator's fallback pass.
 UTILITY_SCRAPERS = {"builtin_autotag", "FileMetadata", "ScrapeWithURL"}
@@ -1625,8 +1621,8 @@ def normalize_tag(value: str, apply_config: Optional[Dict[str, Any]] = None,
     text = " ".join(str(value or "").replace("-", " ").split())
     if not text:
         return None
-    denied = {item.casefold() for item in GENERIC_TAGS}
-    denied.update(str(item).casefold() for item in config.get("denied_tags") or [])
+    # Only the configured deny list drops tags; there is no built-in list.
+    denied = {str(item).casefold() for item in config.get("denied_tags") or []}
     if text.casefold() in denied:
         return None
     allowed_short = {

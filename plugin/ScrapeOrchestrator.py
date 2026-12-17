@@ -89,9 +89,28 @@ QUEUE_LANE_LOG_NAMES = {
     "apply": "queue-worker.log",
     "scrape": "queue-scraper.log",
 }
+QUEUE_LANE_LOG_ENV = {
+    "apply": "SCRAPE_ORCHESTRATOR_APPLY_LOG",
+    "scrape": "SCRAPE_ORCHESTRATOR_SCRAPE_LOG",
+}
+# How far each lane's worker log has been replayed into Stash's log stream.
+WORKER_LOG_OFFSETS_PATH = Path(os.environ.get(
+    "SCRAPE_ORCHESTRATOR_WORKER_LOG_OFFSETS",
+    HERE / "worker-log-offsets.json"))
+# Bounds one replay so a long-idle worker log cannot burst into Stash's log.
+WORKER_LOG_MAX_BYTES = 64 * 1024
+WORKER_LOG_MAX_LINES = 200
 # A job still marked "applying" after this long is treated as stuck so the UI
 # can offer to restart that lane's worker.
 QUEUE_STUCK_SECONDS = 300
+# A worker exits after this many seconds with an empty queue. The plugin then
+# relaunches it when new work arrives (see ensure_queue_runners).
+QUEUE_IDLE_EXIT_SECONDS = 120
+# How often an idle worker checks for newly queued work before giving up.
+QUEUE_IDLE_POLL_SECONDS = 3
+# Do not respawn a lane faster than this; a freshly spawned child needs a
+# moment to take the lane lock and record its pid.
+QUEUE_AUTO_START_SECONDS = 10
 
 # Stash's Metadata Providers -> Scrapers page installs scrapers through package
 # sources. The Settings page offers to add this source and install the whole
@@ -117,6 +136,13 @@ def queue_lane_lock_path(lane: str) -> Path:
     """Lock file for one lane (read at call time so tests can override)."""
     return (SCRAPE_QUEUE_WORKER_LOCK_PATH if _normalize_lane(lane) == "scrape"
             else QUEUE_WORKER_LOCK_PATH)
+
+
+def queue_lane_log_path(lane: str) -> Path:
+    """Log file for one lane (read at call time so tests can override)."""
+    lane = _normalize_lane(lane)
+    override = os.environ.get(QUEUE_LANE_LOG_ENV[lane])
+    return Path(override) if override else HERE / QUEUE_LANE_LOG_NAMES[lane]
 
 
 @contextmanager
@@ -210,6 +236,118 @@ def atomic_json_write(path: Path, data: Any) -> None:
                     except OSError:
                         pass
                 lock_handle.close()
+
+
+def _load_worker_log_offsets() -> Dict[str, Any]:
+    try:
+        data = json.loads(WORKER_LOG_OFFSETS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _emit_worker_log_line(lane: str, text: str) -> int:
+    """Re-emit one stored worker line on this process's stderr.
+
+    Stash logs plugin stderr with its ``[Plugin / ...]`` prefix, so a line
+    replayed here lands in the container log exactly like the operation's own
+    output.  The stored line already carries the worker's
+    ``[ScrapeOrchestrator]`` prefix; tag it with the lane so the two workers
+    stay distinguishable.
+    """
+    message = text.replace("\x00", "")
+    prefix = "[ScrapeOrchestrator] "
+    if message.startswith(prefix):
+        message = message[len(prefix):]
+    # Stash parses level markers on the live plugin pipe, not here.  Never
+    # replay progress: it would overwrite the current operation's progress.
+    if message[:1] == "\x01" and len(message) >= 3 and message[2] == "\x02":
+        if message[1] == "p":
+            return 0
+        message = message[3:]
+    message = message.strip()
+    if not message:
+        return 0
+    sys.stderr.write(f"[ScrapeOrchestrator] queue {lane}: {message}\n")
+    sys.stderr.flush()
+    return 1
+
+
+def forward_worker_logs() -> int:
+    """Replay new detached-worker log lines into Stash's log stream.
+
+    The workers outlive the plugin process that spawned them, and Stash stops
+    reading a plugin's stderr when that process exits, so a worker's output
+    only reaches its lane log file.  Each plugin operation (the UI polls
+    ``scan_status`` every two seconds) calls this to emit whatever the workers
+    appended since the last call.  Offsets persist so lines are not repeated.
+
+    Returns the number of lines forwarded.
+    """
+    forwarded = 0
+    mutex = WORKER_LOG_OFFSETS_PATH.with_name(
+        WORKER_LOG_OFFSETS_PATH.name + ".mutex")
+    with _path_transaction(mutex):
+        offsets = dict(_load_worker_log_offsets())
+        changed = False
+        for lane in QUEUE_LANES:
+            path = queue_lane_log_path(lane)
+            try:
+                size = path.stat().st_size
+            except OSError:
+                # The lane has not spawned a log yet.  Record 0 so the first
+                # lines are replayed when it appears, rather than skipped.
+                if lane not in offsets:
+                    offsets[lane] = 0
+                    changed = True
+                continue
+            if lane not in offsets:
+                # First observation: start at the end so existing history is
+                # not replayed from the beginning.
+                offsets[lane] = size
+                changed = True
+                continue
+            try:
+                offset = max(0, int(offsets[lane]))
+            except (TypeError, ValueError):
+                offset = 0
+            if offset > size:
+                # The log was truncated or rotated; read it from the start.
+                offset = 0
+            if offset >= size:
+                if offsets[lane] != offset:
+                    offsets[lane] = offset
+                    changed = True
+                continue
+            try:
+                with path.open("rb") as handle:
+                    handle.seek(offset)
+                    chunk = handle.read(WORKER_LOG_MAX_BYTES)
+            except OSError:
+                continue
+            # Only consume complete lines; a partial tail waits for the next
+            # call, when the writer has finished it.  A line longer than the
+            # read cap is emitted in pieces rather than stalling forever.
+            end = chunk.rfind(b"\n")
+            if end < 0:
+                if len(chunk) < WORKER_LOG_MAX_BYTES:
+                    continue
+                end = len(chunk) - 1
+            chunk = chunk[:end + 1]
+            lines = chunk.splitlines(keepends=True)[:WORKER_LOG_MAX_LINES]
+            consumed = sum(len(line) for line in lines)
+            for line in lines:
+                text = line.decode("utf-8", "replace").rstrip("\r\n")
+                forwarded += _emit_worker_log_line(lane, text)
+            offsets[lane] = offset + consumed
+            changed = True
+        if changed:
+            try:
+                atomic_json_write(WORKER_LOG_OFFSETS_PATH, offsets)
+            except OSError as exc:
+                # Never fail the operation because log bookkeeping failed.
+                log(f"could not save worker log offsets: {exc}")
+    return forwarded
 
 
 # Synthetic source used when a pasted URL has no matching Stash scraper.
@@ -860,6 +998,7 @@ def annotate_candidate(base_url: str, candidate: Dict[str, Any],
 
     tag_matches = []
     seen_tags = set()
+    seen_matched = set()
     name_keys = {core.name_key(person["name"]) for person in people}
     studio_match = candidate.get("studio_match") or {}
     if studio_match.get("matched_name"):
@@ -874,10 +1013,19 @@ def annotate_candidate(base_url: str, candidate: Dict[str, Any],
             continue
         seen_tags.add(tag_key)
         matched = find("Tag", name)
+        matched_name = (matched or {}).get("name") or name
+        matched_id = str((matched or {}).get("id") or "") or None
+        # Different scraper spellings can resolve to the same Stash tag
+        # ("Babe" -> "Babes", "Group"/"GroupSex" -> "Group Sex"). Show the
+        # canonical tag once instead of repeating it in the preview.
+        canonical_key = matched_id or core.name_key(matched_name)
+        if canonical_key in seen_matched:
+            continue
+        seen_matched.add(canonical_key)
         tag_matches.append({
             "name": raw_name,
-            "matched_name": (matched or {}).get("name") or name,
-            "id": str((matched or {}).get("id") or "") or None,
+            "matched_name": matched_name,
+            "id": matched_id,
             "exists": bool(matched),
             "will_create": not bool(matched),
         })
@@ -1276,7 +1424,9 @@ def preview(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     timeout = float((config.get("orchestrator") or {}).get(
         "timeout_seconds", 45))
     current = get_scene(base_url, scene_id, timeout)
-    return preview_scene(base_url, current, config, args)
+    result = preview_scene(base_url, current, config, args)
+    result["apply_history"] = read_apply_history(scene_id, 10)
+    return result
 
 
 def add_scene_url(base_url: str, scene_id: str, url: str,
@@ -2012,14 +2162,20 @@ def scan(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
                     f"organized={bool(current.get('organized'))} "
                     f"scope={state.get('scope') or '-'} "
                     f"folder={(state.get('folder') or '-')!r}")
-                pv = preview_scene(base_url, current, config, args)
+                # Use the merged scan arguments, not just this call's: a resume
+                # carries only ``resume`` and must keep the saved search mode
+                # (filename-only / prefer-filename) instead of falling back to
+                # the scene's current title.
+                pv = preview_scene(base_url, current, config, scan_args)
                 candidates = pv.get("candidates") or []
+                best_score = float(
+                    (candidates[0] or {}).get("score") or 0) if candidates else 0.0
                 log(
                     f"scan result scene={scene_id} "
                     f"status={'pending' if candidates else 'no_match'} "
                     f"candidates={len(candidates)} "
                     f"best={pv.get('best_scraper') or '-'} "
-                    f"score={float((candidates[0] or {}).get('score') or 0):.3f}"
+                    f"score={best_score:.3f}"
                     f" tried={len(pv.get('tried_scrapers') or [])} "
                     f"seconds={time.monotonic() - started:.2f}")
                 append_history(pv, {
@@ -2519,6 +2675,10 @@ def queue_restart(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                     job["status"] = "error"
                     job["error"] = "interrupted by queue restart"
                     job["finished_at"] = _now()
+                    if job.get("type") == "apply":
+                        record_apply_failure(
+                            job.get("payload") or {}, job["error"],
+                            queue_key=str(job.get("key") or ""))
                     changed = True
         if stopped and data.get(pid_field) == pid:
             data[pid_field] = None
@@ -2541,7 +2701,7 @@ def _spawn_queue_worker(connection: Dict[str, Any], lane: str) -> Dict[str, Any]
         "args": {"mode": "queue_process", "lane": lane},
         "server_connection": connection,
     }).encode("utf-8")
-    log_path = HERE / QUEUE_LANE_LOG_NAMES[lane]
+    log_path = queue_lane_log_path(lane)
     try:
         log_handle = open(log_path, "ab")
     except OSError:
@@ -2566,6 +2726,19 @@ def _spawn_queue_worker(connection: Dict[str, Any], lane: str) -> Dict[str, Any]
             f"could not start {lane} queue worker: {exc}")
     if hasattr(log_handle, "close"):
         log_handle.close()
+    # Remember the spawn so a status poll cannot start a duplicate before the
+    # child takes the lane lock and records its pid.
+    try:
+        with queue_transaction():
+            data = load_queue()
+            starts = data.get("auto_start")
+            if not isinstance(starts, dict):
+                starts = {}
+                data["auto_start"] = starts
+            starts[lane] = time.time()
+            save_queue(data)
+    except OSError as exc:
+        log(f"could not record queue {lane} spawn: {exc}")
     # The child records its own pid after taking the worker lock.  A parent
     # write here could overwrite it with a duplicate child that exits at once.
     log(f"queue {lane} worker spawned pid={proc.pid} log={log_path}")
@@ -2599,6 +2772,51 @@ def queue_start(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     return result
 
 
+def ensure_queue_runners(connection: Dict[str, Any]) -> Dict[str, Any]:
+    """Relaunch a lane's worker when queued work exists and it is sleeping.
+
+    Workers exit after ``QUEUE_IDLE_EXIT_SECONDS`` with nothing to claim, so a
+    queue that sat idle has no runner. Every plugin poll calls this: it starts
+    only the lanes with queued jobs and respects a short cooldown so a worker
+    still taking its lock cannot be spawned repeatedly.
+    """
+    due: List[str] = []
+    started: Dict[str, Any] = {}
+    now = time.time()
+    with queue_transaction():
+        data = load_queue()
+        starts = data.get("auto_start")
+        if not isinstance(starts, dict):
+            starts = {}
+            data["auto_start"] = starts
+        changed = False
+        for lane in QUEUE_LANES:
+            if queue_worker_running(lane):
+                continue
+            if not any(item.get("status") == "queued"
+                       and queue_job_lane(item.get("type")) == lane
+                       for item in data.get("jobs") or []):
+                continue
+            try:
+                last = float(starts.get(lane) or 0)
+            except (TypeError, ValueError):
+                last = 0.0
+            if now - last < QUEUE_AUTO_START_SECONDS:
+                continue
+            starts[lane] = now
+            due.append(lane)
+            changed = True
+        if changed:
+            save_queue(data)
+    for lane in due:
+        try:
+            started[lane] = _spawn_queue_worker(connection, lane)
+            log(f"queue {lane} worker was sleeping with queued work; restarted")
+        except Exception as exc:  # pragma: no cover - startup failures
+            log(f"could not restart queue {lane} worker: {exc}")
+    return started
+
+
 def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     global _drain_requested
     lane = _normalize_lane(args.get("lane") or "apply")
@@ -2629,6 +2847,10 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
         save_queue(data)
     processed = 0
     waiting_for_scan = False
+    # Start the idle clock now: a worker spawned with nothing to do waits for
+    # work for up to QUEUE_IDLE_EXIT_SECONDS instead of exiting at once, then
+    # releases its lane lock. The plugin restarts it when a job arrives.
+    last_active = time.monotonic()
 
     def finish_job(job: Dict[str, Any]) -> None:
         with queue_transaction():
@@ -2647,8 +2869,11 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 break
             job = None
             gated = False
+            queued_any = False
             with queue_transaction():
                 data = load_queue()
+                queued_any = any(item.get("status") == "queued"
+                                 for item in data["jobs"])
                 queued = [item for item in data["jobs"]
                           if item.get("status") == "queued"
                           and queue_job_lane(item.get("type")) == lane]
@@ -2673,7 +2898,18 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                         job["started_at"] = _now()
                         save_queue(data)
             if job is None:
-                break
+                if queued_any:
+                    # The queued work belongs to the other lane, which has its
+                    # own worker; this one has nothing to do.
+                    break
+                idle_for = time.monotonic() - last_active
+                if idle_for >= QUEUE_IDLE_EXIT_SECONDS:
+                    log(f"queue {lane} worker idle for "
+                        f"{int(idle_for)}s; exiting")
+                    break
+                time.sleep(QUEUE_IDLE_POLL_SECONDS)
+                continue
+            last_active = time.monotonic()
             if gated:
                 if _drain_requested:
                     # The claim was only made to test the gate; hand it back
@@ -2736,6 +2972,10 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 job["status"] = "error"
                 job["error"] = "interrupted"
                 job["finished_at"] = _now()
+                if job.get("type") == "apply":
+                    record_apply_failure(
+                        job.get("payload") or {}, job["error"],
+                        queue_key=str(job.get("key") or ""))
                 if job.get("type") == "deepen":
                     update_deep_request(
                         str(job.get("sceneId") or ""), job.get("key"), {
@@ -2748,6 +2988,10 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 job["status"] = "error"
                 job["error"] = f"{type(exc).__name__}: {exc}"
                 job["finished_at"] = _now()
+                if job.get("type") == "apply":
+                    record_apply_failure(
+                        job.get("payload") or {}, job["error"],
+                        queue_key=str(job.get("key") or ""))
                 if job.get("type") == "deepen":
                     update_deep_request(
                         str(job.get("sceneId") or ""), job.get("key"), {
@@ -2758,6 +3002,9 @@ def queue_process(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 log(traceback.format_exc())
             finish_job(job)
             processed += 1
+            # The idle timeout runs from the end of the last job, not from
+            # when it was claimed.
+            last_active = time.monotonic()
     finally:
         try:
             with queue_transaction():
@@ -2779,9 +3026,9 @@ def append_apply_history(entry: Dict[str, Any]) -> None:
         log(f"could not write apply history: {exc}")
 
 
-def apply_history(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-    scene_id = str(args.get("scene_id") or "")
-    limit = max(1, min(int(args.get("limit") or 50), 500))
+def read_apply_history(scene_id: str = "", limit: int = 50) -> List[Dict[str, Any]]:
+    scene_id = str(scene_id or "")
+    limit = max(1, min(int(limit or 50), 500))
     entries = []
     try:
         with HISTORY_PATH.open(encoding="utf-8") as handle:
@@ -2795,7 +3042,42 @@ def apply_history(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
                 entries.append(entry)
     except OSError:
         pass
-    return {"entries": entries[-limit:]}
+    return entries[-limit:]
+
+
+def record_apply_failure(payload: Dict[str, Any], error: str,
+                         queue_key: str = "") -> None:
+    """Record a failed apply/update so the queue and preview can show it.
+
+    The entry is marked ``status: failed`` and carries no ``update``; undo and
+    the applied badge ignore it, but the review pane and queue can display the
+    error next to the scene.
+    """
+    payload = payload or {}
+    scene_id = str(payload.get("scene_id") or payload.get("sceneId") or "")
+    if not scene_id:
+        return
+    entry: Dict[str, Any] = {
+        "ts": _now(),
+        "scene_id": scene_id,
+        "scraper": str(payload.get("scraper") or ""),
+        "action": "keep" if payload.get("keep_as_is") else "apply",
+        "status": "failed",
+        "fields": sorted({str(field) for field in payload.get("fields") or []}),
+        "error": str(error or "apply failed"),
+        "warnings": [],
+        "update": {},
+    }
+    if queue_key:
+        entry["queue_key"] = str(queue_key)
+    append_apply_history(entry)
+    log(f"apply failure recorded scene={scene_id} error={entry['error']}")
+
+
+def apply_history(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    scene_id = str(args.get("scene_id") or "")
+    limit = max(1, min(int(args.get("limit") or 50), 500))
+    return {"entries": read_apply_history(scene_id, limit)}
 
 
 def clear_current(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2896,9 +3178,18 @@ def clear_current(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str,
         item["preview"]["scene"] = scene
         save_scan_state(state)
     mark_scene_status(scene_id, "pending")
+    # Returning the item to review stamps a new preview revision. Hand that
+    # revision back to the UI: it keeps the review pane open after a clear, and
+    # a Keep Current queued from the pre-clear snapshot would otherwise be
+    # rejected as stale even though the reviewer is looking at cleared data.
+    cleared_state = load_scan_state()
+    cleared_item = (cleared_state.get("items") or {}).get(scene_id) or {}
+    cleared_rev = str(
+        (cleared_item.get("preview") or {}).get("rev") or "")
     return {
         "scene_id": scene_id,
         "scene": scene,
+        "preview_rev": cleared_rev,
         "thumbnail": thumbnail,
         "thumbnail_ready": thumbnail_ready,
         "thumbnail_started": thumbnail_started,
@@ -3417,7 +3708,10 @@ def undo_apply(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
     if not scene_id:
         raise core.OrchestratorError("scene_id is required")
     history = apply_history(connection, {"scene_id": scene_id, "limit": 500})
-    entries = history.get("entries") or []
+    entries = [
+        entry for entry in (history.get("entries") or [])
+        if str(entry.get("status") or "") != "failed"
+    ]
     if not entries:
         raise core.OrchestratorError(f"no apply history for scene {scene_id}")
     entry = entries[-1]
@@ -3450,10 +3744,14 @@ def undo_apply(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
 
 
 def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    # Workers exit after a couple of idle minutes, so every poll first makes
+    # sure a lane with queued work has a runner again.
+    auto_started = ensure_queue_runners(connection)
     state = load_scan_state()
     queue_data = load_queue()
-    queue_running = queue_worker_running("apply")
-    scrape_queue_running = queue_worker_running("scrape")
+    queue_running = queue_worker_running("apply") or "apply" in auto_started
+    scrape_queue_running = (queue_worker_running("scrape")
+                            or "scrape" in auto_started)
     queue_state = queue_lane_state("apply", queue_data, queue_running)
     scrape_queue_state = queue_lane_state(
         "scrape", queue_data, scrape_queue_running)
@@ -3500,6 +3798,13 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
     skipped = load_skipped_ids()
     deleted = load_deleted_ids()
     pending = []
+    # The scan's saved mode decides what an unscanned row will search: a
+    # filename-only/prefer-filename scan uses the file name, a normal scan the
+    # scene's current title. Without this a queued scene showed its existing
+    # (possibly bad scraped) title as the upcoming search term.
+    scan_mode = state.get("last_args") or {}
+    prefer_filename = bool(
+        scan_mode.get("filename_only") or scan_mode.get("prefer_filename"))
     for scene_id in state.get("order") or []:
         item = (state.get("items") or {}).get(scene_id)
         if not item:
@@ -3515,11 +3820,31 @@ def scan_status(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, A
             # A stale state save restored the old status, but the reviewer
             # returned the item to review. The status files win.
             status = "pending"
+        preview = item.get("preview")
+        preview = preview if isinstance(preview, dict) else {}
+        # The search the scrapers actually received: an explicit deep-search
+        # term/URL when there is one, otherwise the title (or filename-derived
+        # title) from the preview. Older previews and not-yet-scanned items
+        # fall back according to the scan's saved mode below.
+        search_url = str(preview.get("source_url") or "").strip()
+        search_title = str(preview.get("source_title") or "").strip()
+        if not search_title:
+            fallback_title = str(item.get("title") or "").strip()
+            fallback_file = (
+                core.title_from_path(str(item["file"]))
+                if item.get("file") else "")
+            # A filename-only scan searches the file name, so a not-yet-scanned
+            # row must not advertise the scene's current title as its search.
+            search_title = (
+                (fallback_file or fallback_title) if prefer_filename
+                else (fallback_title or fallback_file))
         pending.append({
             "id": scene_id,
             "title": item.get("title") or "",
             "file": item.get("file") or "",
             "path": item.get("path") or "",
+            "search_title": search_title,
+            "search_url": search_url,
             "status": status,
             "best_scraper": item.get("best_scraper"),
             "score": item.get("score"),
@@ -3689,6 +4014,7 @@ def review_get(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, An
         "path": item.get("path") or "",
         "preview": review_preview_for_ui(preview) if preview else None,
         "scan_error": item.get("error") or "",
+        "apply_history": read_apply_history(scene_id, 10),
     }
 
 
@@ -3726,8 +4052,8 @@ def reset_all(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any
             cached.unlink()
     except OSError as exc:
         log(f"could not clear image cache: {exc}")
-    # Start both lanes fresh; they idle out at once when the queue is empty so
-    # the next enqueue never reuses a worker holding old code or state.
+    # Start both lanes fresh; empty lanes wait up to their idle timeout before
+    # exiting, so a worker from before the reset is never reused.
     started = queue_start(connection, {})
     log(f"reset all review state; stopped runners={sorted(stopped)}")
     return {"reset": True, "stopped": stopped, "queue": started}
@@ -4659,70 +4985,26 @@ def stored_preview_candidate(scene_id: str, scraper_id: str,
     return fallback
 
 
-def _entity_names(values: Any) -> Dict[str, str]:
-    names: Dict[str, str] = {}
-    for value in values or []:
-        name = (core.space_camel_case(value.get("name"))
-                if isinstance(value, dict) else str(value or ""))
-        key = core.name_key(name)
-        if key and key not in names:
-            names[key] = name
-    return names
-
-
 def preview_drift_warnings(scene: Dict[str, Any], reviewed: Dict[str, Any],
-                           fields: set, excluded_tags: set,
-                           excluded_performers: set, extra_tags: List[str],
-                           extra_performers: List[str], extra_urls: List[str],
-                           add_tags: bool, add_performers: bool,
+                           fields: set, extra_urls: List[str],
                            manual_values: Dict[str, str],
                            manual_studio: str,
                            existing: Optional[Dict[str, Any]] = None
                            ) -> List[str]:
-    """Warn when the fresh apply scrape adds values the reviewer never saw.
+    """Warn when the fresh apply scrape changes values the reviewer never saw.
 
     A scraper update (or a rescan) can change what a re-scrape returns after
-    the item was reviewed.  The field ticks still control which blocks are
-    written, but a new tag, performer, URL or changed scalar inside a selected
-    block would be written unseen.  The existing ``preview_rev`` check catches
-    a replaced preview; this catches the remaining gap without blocking the
-    apply.
+    the item was reviewed.  Tags and performers are not checked here: apply
+    writes exactly the list the reviewer approved, so a fresh scrape cannot
+    introduce them.  URLs and scalars are still re-read from the scrape, so a
+    changed value inside a selected block would be written unseen.  The
+    ``preview_rev`` check catches a replaced preview; this catches the
+    remaining gap without blocking the apply.
     """
     if not reviewed:
         return []
     existing = existing or {}
     warnings: List[str] = []
-    if "tags" in fields and add_tags:
-        before = _entity_names(reviewed.get("tags"))
-        # A tag already on the scene is kept, not newly written, so it is not
-        # drift even when the reviewed candidate did not list it.
-        before.update({
-            core.name_key(name): name
-            for name in (existing.get("tag_names") or {}).values() if name})
-        extra = {core.name_key(value) for value in extra_tags}
-        added = [name for key, name in _entity_names(scene.get("tags")).items()
-                 if key not in before and key not in extra
-                 and key not in excluded_tags]
-        if added:
-            warnings.append(
-                "new tags not in the reviewed preview: "
-                + ", ".join(sorted(added))[:200])
-    if "performers" in fields and add_performers:
-        before = _entity_names(reviewed.get("performers"))
-        before.update({
-            core.name_key(name): name
-            for name in (existing.get("performer_names") or {}).values()
-            if name})
-        extra = {core.name_key(value) for value in extra_performers}
-        added = [
-            name for key, name in
-            _entity_names(scene.get("performers")).items()
-            if key not in before and key not in extra
-            and key not in excluded_performers]
-        if added:
-            warnings.append(
-                "new performers not in the reviewed preview: "
-                + ", ".join(sorted(added))[:200])
     if "urls" in fields:
         before = {str(value).strip() for value in reviewed.get("urls") or []
                   if value}
@@ -4767,39 +5049,29 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             raise core.OrchestratorError(
                 f"{scraper_id} is a Stash helper, not a scrape source")
     fields = {str(field) for field in args.get("fields") or []}
-    excluded_performers = {
-        core.name_key(str(value))
-        for value in args.get("excluded_performers") or []
-    }
-    excluded_tags = {
-        core.name_key(str(value))
-        for value in args.get("excluded_tags") or []
-    }
+    # Tags and performers are applied as an exact list: the UI resolves the
+    # reviewed result (current + candidate - removals + manual additions) and
+    # sends the final names. The backend replaces the scene's list, so values
+    # the reviewer never saw can never be written. ``None`` means the payload
+    # predates this contract (an old queued job or a cached UI bundle); the
+    # block is left untouched rather than clearing the scene.
+    explicit_performers = (
+        [" ".join(str(value).split()) for value in args.get("performers") or []
+         if str(value).strip()]
+        if args.get("performers") is not None else None
+    )
+    explicit_tags = (
+        [" ".join(str(value).split()) for value in args.get("tags") or []
+         if str(value).strip()]
+        if args.get("tags") is not None else None
+    )
     exclude_studio = bool(args.get("exclude_studio"))
     ignore_existing_urls = bool(args.get("ignore_existing_urls"))
     url_only = bool(args.get("url_only"))
     filename_only = bool(args.get("filename_only"))
-    delete_performer_ids = {
-        str(value) for value in args.get("delete_performers") or [] if value
-    }
-    delete_tag_ids = {
-        str(value) for value in args.get("delete_tags") or [] if value
-    }
     delete_urls = {
         str(value) for value in args.get("delete_urls") or [] if value
     }
-    add_tags = bool(args.get("add_tags", True))
-    add_performers = bool(args.get("add_performers", True))
-    extra_performers = [
-        " ".join(str(value).split())
-        for value in args.get("extra_performers") or []
-        if str(value).strip()
-    ]
-    extra_tags = [
-        " ".join(str(value).split())
-        for value in args.get("extra_tags") or []
-        if str(value).strip()
-    ]
     extra_urls = [
         str(value).strip()
         for value in args.get("extra_urls") or []
@@ -4826,13 +5098,7 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                 manual_values[key] = value
     if manual_values.get("studio"):
         manual_studio = manual_values["studio"]
-    clear_tags = bool(args.get("clear_tags"))
-    clear_performers = bool(args.get("clear_performers"))
     clear_cover = bool(args.get("clear_cover"))
-    if extra_performers:
-        fields.add("performers")
-    if extra_tags:
-        fields.add("tags")
     if extra_urls:
         fields.add("urls")
     if manual_studio:
@@ -4842,9 +5108,9 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     for key in manual_values:
         fields.add(key)
     manual_only = bool(
-        manual_values or extra_performers or extra_tags or extra_urls
-        or manual_studio or clear_studio or delete_performer_ids
-        or delete_tag_ids or delete_urls or clear_tags or clear_performers)
+        manual_values or extra_urls or manual_studio or clear_studio
+        or delete_urls or explicit_performers is not None
+        or explicit_tags is not None)
     organized_only = bool(args.get("organized")) and not fields
     keep_as_is = bool(args.get("keep_as_is"))
     # Keep Current without organising: snapshot and log the pass, but leave the
@@ -4853,13 +5119,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
     log(
         "apply request "
         f"scene={scene_id} scraper={scraper_id or '-'} "
-        f"fields={sorted(fields)} add_tags={add_tags} "
-        f"add_performers={add_performers} "
-        f"delete_tags={sorted(delete_tag_ids)} "
-        f"delete_performers={sorted(delete_performer_ids)} "
-        f"excluded_tags={sorted(excluded_tags)} "
-        f"excluded_performers={sorted(excluded_performers)} "
-        f"extra_performers={extra_performers} extra_tags={extra_tags} "
+        f"fields={sorted(fields)} "
+        f"performers={explicit_performers} tags={explicit_tags} "
         f"extra_urls={extra_urls} manual_studio={manual_studio!r} "
         f"manual_values={manual_values} clear_cover={clear_cover} "
         f"exclude_studio={exclude_studio} organized={bool(args.get('organized'))}"
@@ -5002,9 +5263,8 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
         reviewed = stored_preview_candidate(
             scene_id, scraper_id, result_index, result_url)
         warnings = preview_drift_warnings(
-            scene, reviewed, fields, excluded_tags, excluded_performers,
-            extra_tags, extra_performers, extra_urls, add_tags,
-            add_performers, manual_values, manual_studio, existing_ids())
+            scene, reviewed, fields, extra_urls, manual_values,
+            manual_studio, existing_ids())
         if warnings:
             log(f"apply warning scene={scene_id} scraper={scraper_id} "
                 + " | ".join(warnings))
@@ -5123,132 +5383,78 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
                     log(f"apply scene={scene_id} studio: set {studio_name!r} "
                         f"id={studio_id} (was {existing['studio_name']!r})")
 
-    performer_names: List[str] = []
-    performer_ids: List[str] = []
-    performer_add_names: Dict[str, str] = {}
     if "performers" in fields:
-        if not add_performers:
-            log(f"apply scene={scene_id} performers: additions disabled")
-        existing_performer_ids = existing_ids()["performer_ids"]
-        for performer in (scene.get("performers") or []) if add_performers else []:
-            name = core.space_camel_case((performer or {}).get("name"))
-            if not name:
-                continue
-            if core.name_key(name) in excluded_performers:
-                log(f"apply scene={scene_id} performer: skipped (excluded) {name!r}")
-                continue
-            performer_names.append(name)
-            identifier = core.resolve_entity(
-                base_url, "Performer", name, (performer or {}).get("url"),
-                timeout)
-            if identifier and identifier not in performer_ids:
+        if explicit_performers is None:
+            log(f"apply scene={scene_id} performers: skipped "
+                "(payload has no reviewed performer list; refresh the UI)")
+        else:
+            # sceneUpdate replaces the whole list, so this is the exact
+            # reviewed result: no merge with a fresh scrape and no
+            # include/exclude lists.
+            existing = existing_ids()
+            performer_ids: List[str] = []
+            performer_add_names: Dict[str, str] = {}
+            for raw_name in explicit_performers:
+                name = core.space_camel_case(raw_name)
+                if not name:
+                    continue
+                identifier = core.resolve_entity(
+                    base_url, "Performer", name, None, timeout)
+                if not identifier or identifier in performer_ids:
+                    continue
                 performer_ids.append(identifier)
-                if identifier in existing_performer_ids:
+                if identifier in existing["performer_ids"]:
                     log(f"apply scene={scene_id} performer: keeping {name!r} "
                         f"id={identifier} (already on scene)")
                 else:
                     performer_add_names[identifier] = name
                     log(f"apply scene={scene_id} performer: add {name!r} "
                         f"id={identifier}")
-        for name in extra_performers:
-            if core.name_key(name) in excluded_performers:
-                continue
-            if core.name_key(name) in {
-                    core.name_key(value) for value in performer_names}:
-                continue
-            performer_names.append(name)
-            identifier = core.resolve_entity(
-                base_url, "Performer", name, None, timeout)
-            if identifier and identifier not in performer_ids:
-                performer_ids.append(identifier)
-                if identifier in existing_performer_ids:
-                    log(f"apply scene={scene_id} performer: keeping manual "
-                        f"{name!r} id={identifier} (already on scene)")
-                else:
-                    performer_add_names[identifier] = name
-                    log(f"apply scene={scene_id} performer: add manual "
-                        f"{name!r} id={identifier}")
+            update["performer_ids"] = performer_ids
+            changes["performers_added"] = [
+                performer_add_names.get(performer_id)
+                or existing["performer_names"].get(performer_id, performer_id)
+                for performer_id in performer_ids
+                if performer_id not in existing["performer_ids"]
+            ]
+            changes["performers_removed"] = [
+                existing["performer_names"].get(performer_id, performer_id)
+                for performer_id in existing["performer_ids"]
+                if performer_id not in performer_ids
+            ]
+            log(
+                f"apply scene={scene_id} performers: "
+                f"before={len(existing['performer_ids'])} "
+                f"after={len(performer_ids)} "
+                f"added={changes['performers_added']} "
+                f"removed={changes['performers_removed']}"
+            )
 
     if "tags" in fields:
-        name_keys = {core.normalize_name(name) for name in performer_names}
-        if studio_name:
-            name_keys.add(core.normalize_name(studio_name))
-        existing_tag_ids = existing_ids()["tag_ids"]
-        tag_ids = []
-        tag_add_names: Dict[str, str] = {}
-        tags_as_performers = apply_config.get("tags_as_performers", True)
-        for tag in (scene.get("tags") or []) if add_tags else []:
-            raw_name = str((tag or {}).get("name") or "")
-            if (core.name_key(raw_name) in excluded_tags
-                    or core.name_key(" ".join(raw_name.replace("-", " ").split()))
-                    in excluded_tags):
-                continue
-            name = core.normalize_tag(raw_name, apply_config, name_keys)
-            if not name or core.name_key(name) in excluded_tags:
-                continue
-            # A tag such as "anita-bellini" may really be a performer name.
-            # Only promote it when it is a multi-word/hyphenated name and an
-            # exact (or unambiguous alias) performer match exists.
-            person_name = " ".join(name.replace("-", " ").split())
-            if tags_as_performers and len(person_name.split()) >= 2:
-                person = core.find_one(
-                    base_url, "Performer", person_name, timeout)
-                if person and person.get("id"):
-                    identifier = str(person["id"])
-                    if identifier not in performer_ids:
-                        performer_ids.append(identifier)
-                    if person_name not in performer_names:
-                        performer_names.append(person_name)
-                    if identifier in existing_ids()["performer_ids"]:
-                        log(f"apply scene={scene_id} tag {raw_name!r} maps to "
-                            f"performer {person_name!r}: keeping (already on scene)")
-                    else:
-                        log(f"apply scene={scene_id} tag {raw_name!r} maps to "
-                            f"performer {person_name!r}: add")
+        if explicit_tags is None:
+            log(f"apply scene={scene_id} tags: skipped "
+                "(payload has no reviewed tag list; refresh the UI)")
+        else:
+            existing = existing_ids()
+            tag_ids: List[str] = []
+            tag_add_names: Dict[str, str] = {}
+            for raw_name in explicit_tags:
+                name = " ".join(str(raw_name).replace("-", " ").split())
+                if not name:
                     continue
-            identifier = core.resolve_entity(
-                base_url, "Tag", name, None, timeout)
-            if identifier and identifier not in tag_ids:
+                identifier = core.resolve_entity(
+                    base_url, "Tag", name, None, timeout)
+                if not identifier or identifier in tag_ids:
+                    continue
                 tag_ids.append(identifier)
-                if identifier in existing_tag_ids:
+                if identifier in existing["tag_ids"]:
                     log(f"apply scene={scene_id} tag: keeping {name!r} "
                         f"id={identifier} (already on scene)")
                 else:
                     tag_add_names[identifier] = name
                     log(f"apply scene={scene_id} tag: add {name!r} "
                         f"id={identifier}")
-        for raw_name in extra_tags:
-            name = " ".join(str(raw_name).replace("-", " ").split())
-            if not name or core.name_key(name) in excluded_tags:
-                continue
-            identifier = core.resolve_entity(
-                base_url, "Tag", name, None, timeout)
-            if identifier and identifier not in tag_ids:
-                tag_ids.append(identifier)
-                if identifier in existing_tag_ids:
-                    log(f"apply scene={scene_id} tag: keeping manual "
-                        f"{name!r} id={identifier} (already on scene)")
-                else:
-                    tag_add_names[identifier] = name
-                    log(f"apply scene={scene_id} tag: add manual "
-                        f"{name!r} id={identifier}")
-        if tag_ids or delete_tag_ids or clear_tags:
-            # sceneUpdate replaces the whole tag list, so merge with the
-            # scene's existing tags instead of dropping them.
-            existing = existing_ids()
-            merged_tag_ids = merge_values(
-                [] if (filename_only or clear_tags) else existing["tag_ids"],
-                tag_ids)
-            if delete_tag_ids:
-                merged_tag_ids = [
-                    tag_id for tag_id in merged_tag_ids
-                    if tag_id not in delete_tag_ids
-                ]
-            removed_tag_ids = [
-                tag_id for tag_id in existing["tag_ids"]
-                if tag_id not in merged_tag_ids
-            ]
-            update["tag_ids"] = merged_tag_ids
+            update["tag_ids"] = tag_ids
             changes["tags_added"] = [
                 tag_add_names.get(tag_id)
                 or existing["tag_names"].get(tag_id, tag_id)
@@ -5257,47 +5463,15 @@ def apply_selected(connection: Dict[str, Any], args: Dict[str, Any]) -> Dict[str
             ]
             changes["tags_removed"] = [
                 existing["tag_names"].get(tag_id, tag_id)
-                for tag_id in removed_tag_ids
+                for tag_id in existing["tag_ids"]
+                if tag_id not in tag_ids
             ]
             log(
                 f"apply scene={scene_id} tags: before={len(existing['tag_ids'])} "
-                f"after={len(merged_tag_ids)} "
+                f"after={len(tag_ids)} "
                 f"added={changes['tags_added']} "
                 f"removed={changes['tags_removed']}"
             )
-
-    if performer_ids or delete_performer_ids or clear_performers:
-        existing = existing_ids()
-        merged_performer_ids = merge_values(
-            [] if (filename_only or clear_performers)
-            else existing["performer_ids"], performer_ids)
-        if delete_performer_ids:
-            merged_performer_ids = [
-                performer_id for performer_id in merged_performer_ids
-                if performer_id not in delete_performer_ids
-            ]
-        removed_performer_ids = [
-            performer_id for performer_id in existing["performer_ids"]
-            if performer_id not in merged_performer_ids
-        ]
-        update["performer_ids"] = merged_performer_ids
-        changes["performers_added"] = [
-            performer_add_names.get(performer_id)
-            or existing["performer_names"].get(performer_id, performer_id)
-            for performer_id in performer_ids
-            if performer_id not in existing["performer_ids"]
-        ]
-        changes["performers_removed"] = [
-            existing["performer_names"].get(performer_id, performer_id)
-            for performer_id in removed_performer_ids
-        ]
-        log(
-            f"apply scene={scene_id} performers: "
-            f"before={len(existing['performer_ids'])} "
-            f"after={len(merged_performer_ids)} "
-            f"added={changes['performers_added']} "
-            f"removed={changes['performers_removed']}"
-        )
 
     log_apply_changes(scene_id, changes)
     mutation = """
@@ -5392,6 +5566,14 @@ def main() -> int:
     except (ValueError, OSError):
         pass
     mode = str(args.get("mode") or "").strip().lower()
+    # Replay detached-worker output first so the workers' lines land in Stash's
+    # log stream on the next plugin call.  A queue worker must not do this: its
+    # stderr is the lane log file, so replaying would append to its own input.
+    if mode and mode != "queue_process":
+        try:
+            forward_worker_logs()
+        except Exception:
+            pass
     try:
         if mode == "preview":
             answer(output=preview(connection, args))
@@ -5468,7 +5650,12 @@ def main() -> int:
         elif mode == "general_settings_save":
             answer(output=general_settings_save(connection, args))
         elif mode == "apply":
-            result = apply_selected(connection, args)
+            try:
+                result = apply_selected(connection, args)
+            except Exception as exc:
+                record_apply_failure(
+                    args, f"{type(exc).__name__}: {exc}")
+                raise
             try:
                 mark_scene_status(
                     str(args.get("scene_id") or ""), "applied",

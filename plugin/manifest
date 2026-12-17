@@ -2,8 +2,8 @@ id: ScrapeOrchestrator
 name: Scrape Orchestrator
 metadata:
   description: Priority-aware scene scraping with a field-by-field preview before applying.
-version: 89978f2c
-date: "2026-12-13 12:41:57"
+version: 3b19e034
+date: "2026-12-17 06:55:04"
 requires: []
 source_repository: "https://xeanalyth.github.io/stash-scrape-orchestrator/main/index.yml"
 files:

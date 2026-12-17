@@ -333,6 +333,24 @@
     return text(a).trim() === text(b).trim();
   }
 
+  // Scraper id plus its installed name ("XNXX (xnxx)"), so a reviewer can tell
+  // which scraper a candidate came from without knowing the package ids.
+  function scraperLabel(candidate, preview) {
+    candidate = candidate || {};
+    const id = candidate.scraper || "";
+    const known = ((preview && preview.scrapers) || [])
+      .find((entry) => entry && entry.scraper === id);
+    const name = candidate.scraper_name || (known && known.name) || "";
+    if (!id) return name || "—";
+    return name && name !== id ? `${name} (${id})` : id;
+  }
+
+  // Some preview fields (for example best_scraper) carry only the id; resolve
+  // the name from the per-scraper stats the same preview stores.
+  function scraperLabelForId(id, preview) {
+    return scraperLabel({ scraper: id }, preview);
+  }
+
   // Cache key for one candidate image.  The backend keys its uuencoded image
   // cache the same way, so the review pane, the candidate thumbnails and later
   // reloads all resolve to one cached copy.
@@ -426,6 +444,29 @@
       .replace(/\b(?:2160p?|1440p?|1080p?|720p?|540p?|480p?|360p?|240p?|4k|8k|uhd|hd)\b/gi, " ")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  // The simple panels (scene page and fallback review) apply the union of the
+  // scene's current entities and the selected candidate's entities. Apply
+  // receives this exact list and replaces the scene's list with it.
+  function mergedEntityNames(currentItems, proposedItems) {
+    const seen = new Set();
+    const names = [];
+    const add = (value) => {
+      const name = String(value || "").trim();
+      const key = name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      names.push(name);
+    };
+    for (const item of currentItems || []) {
+      if (item && item.name) add(item.name);
+      else add(item);
+    }
+    for (const item of proposedItems || []) {
+      add((item && (item.matched_name || item.name)) || item);
+    }
+    return names;
   }
 
   function fieldRows(current, candidate, includeAll = false, reset = false) {
@@ -645,7 +686,8 @@
       }, badge));
   }
 
-  function CandidateButton({ candidate, active, onClick, disabled, imageSrc }) {
+  function CandidateButton({ candidate, active, onClick, disabled, imageSrc,
+                             preview }) {
     const title = candidate.title || "(no title)";
     const performers = (candidate.performers || []).map((p) => p.name).join(", ");
     const [imageFailed, setImageFailed] = React.useState(false);
@@ -699,11 +741,77 @@
           },
         },
           candidate.result_index
-            ? `${candidate.scraper} #${Number(candidate.result_index) + 1}`
-            : candidate.scraper)),
+            ? `${scraperLabel(candidate, preview)} #${Number(candidate.result_index) + 1}`
+            : scraperLabel(candidate, preview))),
       h("div", { style: { fontWeight: 600, lineHeight: "1.3" } }, title),
       details && h("div", { style: { ...S.muted, fontSize: "12px" } },
         details),
+    );
+  }
+
+  // Apply/Keep history, including failed attempts, so a scene's errors are
+  // visible in the preview panes instead of only in the worker log.
+  function ApplyHistoryList({ entries }) {
+    const list = (entries || []).slice().reverse();
+    if (!list.length) return null;
+    return h("div", {
+      style: {
+        marginTop: "18px", paddingTop: "14px",
+        borderTop: `1px solid ${COLORS.line}`,
+      },
+    },
+      h("div", { style: { fontWeight: 700, marginBottom: "8px" } },
+        "Apply history"),
+      list.map((entry, index) => {
+        const failed = String(entry.status || "") === "failed";
+        const action = String(entry.action || "apply");
+        const actionLabel = action === "keep" ? "Keep Current"
+          : action === "delete" ? "Delete" : "Apply";
+        const status = failed ? "Failed"
+          : action === "delete" ? "Deleted"
+            : action === "keep" ? "Kept" : "Applied";
+        const warnings = (entry.warnings || []).slice();
+        if (entry.changes && entry.changes.cover_skipped) {
+          warnings.push(`cover skipped: ${entry.changes.cover_skipped}`);
+        }
+        const detail = failed
+          ? (entry.error || "apply failed")
+          : warnings.join("\n");
+        return h("details", {
+          key: `${entry.ts || ""}:${entry.scene_id || ""}:`
+            + `${entry.action || ""}:${index}`,
+          open: failed,
+          style: {
+            border: `1px solid ${failed ? COLORS.error : COLORS.line}`,
+            borderRadius: "8px", padding: "8px 10px", marginBottom: "6px",
+            background: COLORS.panel,
+          },
+        },
+          h("summary", {
+            style: {
+              cursor: "pointer", fontWeight: 600,
+              color: failed ? COLORS.error : COLORS.text,
+            },
+          },
+            `${entry.ts || ""} · ${actionLabel} · ${status}`
+              + (entry.scraper ? ` · ${entry.scraper}` : "")),
+          h("div", {
+            style: { marginTop: "6px", fontSize: "12px",
+              overflowWrap: "anywhere", whiteSpace: "pre-wrap" },
+          },
+            detail && h("div", {
+              style: { color: failed ? COLORS.error : COLORS.warn },
+            }, detail),
+            (entry.fields || []).length > 0 && h("div", {
+              style: { ...S.muted, marginTop: "4px" },
+            }, "Fields: ", (entry.fields || []).join(", ")),
+            (entry.changes && Object.keys(entry.changes).length > 0)
+              && h("div", { style: { ...S.muted, marginTop: "4px" } },
+                "Changes: ",
+                Object.entries(entry.changes).map(([key, value]) =>
+                  `${key}=${text(value)}`)
+                  .join(", "))));
+      }),
     );
   }
 
@@ -875,6 +983,11 @@
       setApplying(true);
       setApplied(false);
       setError("");
+      const finalTags = mergedEntityNames(
+        (preview.scene || {}).tags,
+        candidate.tag_matches || candidate.tags);
+      const finalPerformers = mergedEntityNames(
+        (preview.scene || {}).performers, candidate.performers);
       try {
         await runOperation({
           mode: "apply",
@@ -888,6 +1001,8 @@
           generic: Boolean(candidate.generic),
           fields,
           organized: organizeAfter,
+          performers: finalPerformers,
+          tags: finalTags,
         });
         // Refresh just this panel with AJAX.  Reloading the whole Stash page
         // was the only full refresh left; the scene page stays mounted.
@@ -970,11 +1085,14 @@
               h("div", { style: { display: "grid", gridTemplateColumns: "minmax(280px, 390px) minmax(0,1fr)", gap: "18px" } },
                 h("div", null,
                   h("div", { style: { ...S.muted, marginBottom: "8px" } },
-                    `${preview.candidates.length} candidate(s); best ${preview.best_scraper || "—"}`),
+                    `${preview.candidates.length} candidate(s); best ${preview.best_scraper
+                      ? scraperLabelForId(preview.best_scraper, preview)
+                      : "—"}`),
                   preview.candidates.map((item, index) =>
                     h(CandidateButton, {
                       key: `${item.scraper}-${index}`,
                       candidate: item,
+                      preview,
                       imageSrc: cachedCandidateImages[
                         candidateImageKey(sceneId, item)],
                       active: index === selected,
@@ -987,7 +1105,7 @@
                       h("span", { style: { color: COLORS.accent, fontWeight: 700 } },
                         Number(candidate.score || 0).toFixed(3)),
                       h("span", { style: S.muted },
-                        `${candidate.scraper} · ${candidate.seconds}s · `
+                        `${scraperLabel(candidate, preview)} · ${candidate.seconds}s · `
                         + tierLabel(candidate.tier)),
                     ),
                     h("div", { style: { ...S.muted, marginBottom: "10px" } },
@@ -1004,6 +1122,9 @@
                       setOrganized: setMarkOrganized,
                       organizedLocked: alreadyOrganized,
                     }),
+                    h(ApplyHistoryList, {
+                      entries: preview.apply_history,
+                    }),
                     h("div", { style: { display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "8px", marginTop: "16px", flexWrap: "wrap" } },
                       h("div", { style: { display: "flex", gap: "8px" } },
                         h("button", {
@@ -1015,7 +1136,7 @@
                         h("button", {
                           type: "button", style: applying || clearing ? { ...S.primary, background: COLORS.muted, borderColor: COLORS.muted, color: "#1f1e1d", opacity: 0.7, cursor: "wait" } : S.primary, disabled: applying || clearing,
                           onClick: apply,
-                        }, applying ? "Applying" : "Apply selected"),
+                        }, applying ? "Applying…" : "Apply selected"),
                       ),
                     ),
                   ),
@@ -1250,6 +1371,11 @@
       }
       setApplying(true);
       setError("");
+      const finalTags = mergedEntityNames(
+        (preview.scene || {}).tags,
+        candidate.tag_matches || candidate.tags);
+      const finalPerformers = mergedEntityNames(
+        (preview.scene || {}).performers, candidate.performers);
       try {
         await runOperation({
           mode: "apply",
@@ -1263,6 +1389,8 @@
           generic: Boolean(candidate.generic),
           fields,
           organized: organizeAfter,
+          performers: finalPerformers,
+          tags: finalTags,
         });
         await mark("applied");
       } catch (exc) {
@@ -1292,7 +1420,14 @@
         if (data && data.scene) {
           setCurrent((prev) => (prev ? {
             ...prev,
-            preview: { ...(prev.preview || {}), scene: data.scene },
+            preview: {
+              ...(prev.preview || {}),
+              scene: data.scene,
+              // clear_current returns the item to review, which stamps a new
+              // preview revision. Adopt it so a Keep Current queued from this
+              // pane is not rejected as a stale preview.
+              ...(data.preview_rev ? { rev: data.preview_rev } : {}),
+            },
           } : prev));
           setRows(fieldRows(data.scene, candidate || {}, true,
             Boolean(preview && preview.filename_only && !preview.deepened)));
@@ -1399,6 +1534,7 @@
                     h(CandidateButton, {
                       key: `${cand.scraper}-${i}`,
                       candidate: cand,
+                      preview,
                       imageSrc: cachedCandidateImages[
                         candidateImageKey(item && item.id, cand)],
                       active: i === selected,
@@ -1411,7 +1547,7 @@
                       h("span", { style: { color: COLORS.accent, fontWeight: 700 } },
                         Number(candidate.score || 0).toFixed(3)),
                       h("span", { style: S.muted },
-                        `${candidate.scraper} · ${candidate.seconds}s · `
+                        `${scraperLabel(candidate, preview)} · ${candidate.seconds}s · `
                         + tierLabel(candidate.tier))),
                     h("div", { style: { ...S.muted, marginBottom: "10px" } },
                       candidate.reason || ""),
@@ -1439,7 +1575,7 @@
                             : nothingToChange ? S.button : S.primary,
                           disabled: applying || clearing,
                           onClick: apply,
-                        }, applying ? "Applying" : nothingToChange ? "Next" : "Apply Proposed")),
+                        }, applying ? "Applying…" : nothingToChange ? "Next" : "Apply Proposed")),
                     ),
                   ),
                 ),
@@ -2114,6 +2250,13 @@
     const [deleteError, setDeleteError] = React.useState("");
     const [clearing, setClearing] = React.useState(false);
     const [keeping, setKeeping] = React.useState(false);
+    const [applying, setApplying] = React.useState(false);
+    const [applyingLabel, setApplyingLabel] = React.useState("");
+    const [ignoring, setIgnoring] = React.useState(false);
+    const [returning, setReturning] = React.useState(false);
+    const [undoingId, setUndoingId] = React.useState("");
+    const [resetting, setResetting] = React.useState(false);
+    const mutationInFlightRef = React.useRef(false);
     const [copiedFilename, setCopiedFilename] = React.useState(false);
     const [view, setView] = React.useState("review");
     const [searchQuery, setSearchQuery] = React.useState("");
@@ -2175,29 +2318,33 @@
       }
     }, [scope, folder, limit, deepScan, ignoreExistingMetadata, filenameOnly]);
 
-    const refreshInFlight = React.useRef(false);
+    const refreshQueueRef = React.useRef(Promise.resolve());
     const lastStatusRef = React.useRef("");
-    const refresh = async () => {
-      if (refreshInFlight.current) return null;
-      refreshInFlight.current = true;
-      try {
-        const data = await runOperation({ mode: "scan_status" });
-        const next = data || { status: "none", items: [] };
-        // Only update React state when the status payload really changed.
-        // Polling with an identical payload used to re-render the entire
-        // page every few seconds.
-        const serialized = JSON.stringify(next);
-        if (serialized !== lastStatusRef.current) {
-          lastStatusRef.current = serialized;
-          setState(next);
+    // Serialize refreshes so an action that awaits refresh always gets a
+    // request issued after its mutation, even when the status poll was in
+    // flight at click time.
+    const refresh = () => {
+      const run = async () => {
+        try {
+          const data = await runOperation({ mode: "scan_status" });
+          const next = data || { status: "none", items: [] };
+          // Only update React state when the status payload really changed.
+          // Polling with an identical payload used to re-render the entire
+          // page every few seconds.
+          const serialized = JSON.stringify(next);
+          if (serialized !== lastStatusRef.current) {
+            lastStatusRef.current = serialized;
+            setState(next);
+          }
+          return data;
+        } catch (exc) {
+          setError(String(exc && exc.message || exc));
+          return null;
         }
-        return data;
-      } catch (exc) {
-        setError(String(exc && exc.message || exc));
-        return null;
-      } finally {
-        refreshInFlight.current = false;
-      }
+      };
+      const pending = refreshQueueRef.current.catch(() => null).then(run);
+      refreshQueueRef.current = pending;
+      return pending;
     };
 
     React.useEffect(() => {
@@ -2257,6 +2404,12 @@
         const applied = entry.status === "applied";
         const ignored = entry.status === "ignored";
         const deleted = entry.status === "deleted";
+        const preview = entry.preview && typeof entry.preview === "object"
+          ? entry.preview : {};
+        const searchUrl = String(
+          entry.search_url || preview.source_url || "").trim();
+        const searchTitle = String(entry.search_title || preview.source_title
+          || entry.title || "").trim();
         rows.set(sceneId, {
           key: sceneKey(sceneId), sceneId,
           action: applied ? (entry.kept ? "Updated" : "Apply")
@@ -2266,17 +2419,28 @@
           active: false, done: applied || ignored || deleted,
           error: "",
           filename: entry.file || entry.title || `scene ${sceneId}`,
+          searchTerm: searchUrl || searchTitle,
+          searchIsUrl: Boolean(searchUrl),
+          sceneTitle: String(entry.title
+            || (preview.scene || {}).title || "").trim(),
           entry, job: null,
         });
       });
       const jobRow = (job) => {
         const sceneId = String(job.sceneId || "");
         if (!sceneId) return null;
+        const payload = job.payload || {};
+        const jobSearchUrl = String(payload.search_url || "").trim();
+        const jobSearchTitle = String(
+          payload.search_title || payload.title || "").trim();
         const base = rows.get(sceneId) || {
           key: sceneKey(sceneId), sceneId,
           action: "First Scrape", status: "pending", active: false,
           done: false,
           error: "", filename: job.label || `scene ${sceneId}`,
+          searchTerm: jobSearchUrl || jobSearchTitle,
+          searchIsUrl: Boolean(jobSearchUrl),
+          sceneTitle: "",
           entry: null, job: null,
         };
         // A deleted scene wins over any job: the action and status both say
@@ -2290,7 +2454,6 @@
         // A queued scrape can be a Deep search by URL or by title string, or
         // a generic Next Scrape Phase. The action names the automated phase it is
         // running ("Scrape 2/4"); the status shows progress within that pass.
-        const payload = job.payload || {};
         const isDig = job.type === "deepen";
         const digKind = payload.search_url ? "Scrape URL"
           : payload.search_title ? "Scrape Title" : "Scrape Phase";
@@ -2342,6 +2505,9 @@
           done: status === "Applied" || status === "Kept"
             || status === "Ignored" || status === "Deleted",
           error: job.error || "", warnings: job.warnings || [], job,
+          searchTerm: jobSearchUrl || jobSearchTitle || base.searchTerm || "",
+          searchIsUrl: Boolean(jobSearchUrl)
+            || (!jobSearchTitle && Boolean(base.searchIsUrl)),
           filename: base.entry
             ? base.entry.file || base.entry.title || base.filename
             : base.filename,
@@ -2391,7 +2557,8 @@
       if (historyFilter === "deleted" && row.status !== "Deleted") return false;
       const query = historyQuery.trim().toLowerCase();
       if (!query) return true;
-      return String(row.filename || "").toLowerCase().includes(query);
+      return [row.filename, row.searchTerm, row.sceneTitle]
+        .some((value) => String(value || "").toLowerCase().includes(query));
     });
     const visibleItems = pending.filter(
       (entry) => entry.status !== "deleted");
@@ -2409,9 +2576,11 @@
       job.type === "deepen"
       && String(job.sceneId) === String(item.id)
       && (job.status === "queued" || job.status === "applying"));
-    // While a scene is queued or being applied/scraped, the preview panel is
-    // read-only: no Apply, Ignore, Delete, Clear, thumbnail or search actions.
-    const actionsLocked = Boolean(currentJob || currentDeepenJob);
+    // While a scene is queued or being applied/scraped, or a foreground
+    // action is in flight, the preview panel is read-only: no Apply, Ignore,
+    // Delete, Clear, thumbnail or search actions.
+    const actionsLocked = Boolean(currentJob || currentDeepenJob || applying
+      || keeping || clearing || ignoring || returning || deleting);
     // What the running/queued job for this scene is doing. Shown as a pill in
     // the heading (beside the title) and again beside the action buttons,
     // which stay disabled until the job finishes.
@@ -2619,6 +2788,11 @@
       setThumbJobStatus("");
       setCandidateQuery("");
       setCandidatePage(0);
+      setDeleteTags([]);
+      setDeletePerformers([]);
+      setDeleteUrls([]);
+      setExcludedTags([]);
+      setExcludedPerformers([]);
       setExtraPerformers([]);
       setExtraTags([]);
       setExtraUrls([]);
@@ -2877,6 +3051,23 @@
       }
     };
 
+    // A failed apply is written to the apply history by the worker. Pull just
+    // that record into the open pane so the error is visible without touching
+    // the candidates or values the reviewer is reading.
+    const refreshApplyHistory = async (sceneId) => {
+      if (String(currentSceneIdRef.current) !== String(sceneId)) return;
+      try {
+        const data = await runOperation({
+          mode: "apply_history", scene_id: String(sceneId), limit: 10,
+        });
+        const entries = (data && data.entries) || [];
+        setCurrent((previous) => (previous
+          ? { ...previous, apply_history: entries } : previous));
+      } catch (_) {
+        // The item may have been replaced by another operation.
+      }
+    };
+
     const historyKindLabel = (kind) => ({
       scan: "Scan",
       dig: "Scrape Phase",
@@ -2963,6 +3154,11 @@
                         + (scraper.error ? ` · ${scraper.error}` : ""))))
                 : h("div", { style: { ...S.muted, marginTop: "6px" } },
                     "No per-scraper details recorded for this pass.")))));
+    const applyHistoryEntries = (current && current.apply_history)
+      || (preview && preview.apply_history) || [];
+    const applyHistoryBlock = h(ApplyHistoryList, {
+      entries: applyHistoryEntries,
+    });
     React.useEffect(() => {
       const sceneId = pendingDeepenRef.current;
       if (!sceneId) return;
@@ -3000,6 +3196,26 @@
       digPhaseSeenRef.current.add(key);
       refreshDigPhase(sceneId);
     }, [applyJobs.map((job) => `${job.key}:${job.status}`).join(","),
+        item && item.id]);
+
+    // A queued apply that fails gets its error logged in apply history. Pull
+    // the refreshed history into the pane when that job turns into an error so
+    // the failure is visible without navigating away.
+    const applyFailureSeenRef = React.useRef(new Set());
+    React.useEffect(() => {
+      if (!item) return;
+      const sceneId = String(item.id);
+      applyJobs.filter((job) => job.type === "apply"
+        && String(job.sceneId) === sceneId && job.status === "error")
+        .forEach((job) => {
+          const key = String(job.key || "")
+            + `:${job.finished_at || ""}:${job.error || ""}`;
+          if (applyFailureSeenRef.current.has(key)) return;
+          applyFailureSeenRef.current.add(key);
+          refreshApplyHistory(sceneId);
+        });
+    }, [applyJobs.map((job) => `${job.key}:${job.status}:`
+        + `${job.finished_at || ""}`).join(","),
         item && item.id]);
 
     // After a queued apply finishes, re-read the scene from Stash and replace
@@ -3147,20 +3363,64 @@
       }
     };
 
-    const proposedTagList = candidate
-      ? (candidate.tag_matches || candidate.tags || []) : [];
-    const proposedPerformerList = candidate
-      ? (candidate.performers || []) : [];
-    const clearTags = Boolean(
-      (rows.find((row) => row.key === "tags") || {}).checked)
-      && proposedTagList.length === 0 && extraTags.length === 0;
-    const clearPerformers = Boolean(
-      (rows.find((row) => row.key === "performers") || {}).checked)
-      && proposedPerformerList.length === 0 && extraPerformers.length === 0;
-
     const tagCheckKey = (value) =>
       String(value || "").replace(/-/g, " ").replace(/\s+/g, " ").trim()
         .toLowerCase();
+    // The reviewed result is the exact tag/performer list apply writes. The
+    // backend replaces the scene's list with these names, so there is no
+    // include/exclude protocol and a fresh scrape cannot add anything new.
+    const reviewedEntityNameKey = (item) => tagCheckKey(
+      (item && (item.matched_name || item.name)) || item);
+    const isReviewedRemoval = (item, list) => list.some((entry) => {
+      if (entry && item && entry.id && item.id
+          && String(entry.id) === String(item.id)) return true;
+      const entryKey = reviewedEntityNameKey(entry);
+      return Boolean(entryKey)
+        && entryKey === reviewedEntityNameKey(item);
+    });
+    const dedupeNames = (names) => {
+      const seen = new Set();
+      const result = [];
+      for (const raw of names) {
+        const name = String(raw || "").trim();
+        const key = tagCheckKey(name);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        result.push(name);
+      }
+      return result;
+    };
+    const reviewedTagNames = () => {
+      const currentTags = (preview && preview.scene
+        && preview.scene.tags) || [];
+      const proposedTags = candidate
+        ? (candidate.tag_matches || candidate.tags || []) : [];
+      return dedupeNames([
+        ...currentTags
+          .filter((tag) => !isReviewedRemoval(tag, deleteTags))
+          .map((tag) => tag.name),
+        ...proposedTags
+          .filter((tag) => !excludedTags.includes(tag.name)
+            && !isReviewedRemoval(tag, deleteTags))
+          .map((tag) => tag.matched_name || tag.name),
+        ...extraTags,
+      ]);
+    };
+    const reviewedPerformerNames = () => {
+      const currentPeople = (preview && preview.scene
+        && preview.scene.performers) || [];
+      const proposedPeople = candidate ? (candidate.performers || []) : [];
+      return dedupeNames([
+        ...currentPeople
+          .filter((person) => !isReviewedRemoval(person, deletePerformers))
+          .map((person) => person.name),
+        ...proposedPeople
+          .filter((person) => !excludedPerformers.includes(person.name)
+            && !isReviewedRemoval(person, deletePerformers))
+          .map((person) => person.matched_name || person.name),
+        ...extraPerformers,
+      ]);
+    };
     // Ask Stash whether a manually typed tag already exists. The backend uses
     // the same normalisation as apply, so the pill can say "match" (with the
     // canonical name) or "will create" rather than always showing NEW.
@@ -3221,24 +3481,30 @@
 
     const mark = async (status, extra = {}) => {
       if (!item) return;
-      try {
-        await runOperation({
-          mode: "review_mark", scene_id: item.id, status, ...extra,
-        });
-        await refresh();
-      } catch (exc) {
-        setError(String(exc && exc.message || exc));
-      }
+      await runOperation({
+        mode: "review_mark", scene_id: item.id, status, ...extra,
+      });
+      await refresh();
     };
 
     const ignoreItem = async () => {
-      if (!item) return;
-      await mark("ignored");
-      advanceToNextAction();
+      if (!item || ignoring || actionsLocked) return;
+      setIgnoring(true);
+      setError("");
+      try {
+        await mark("ignored");
+        advanceToNextAction();
+      } catch (exc) {
+        setError(String(exc && exc.message || exc));
+      } finally {
+        setIgnoring(false);
+      }
     };
 
     const returnToReview = async () => {
-      if (!item) return;
+      if (!item || returning || actionsLocked) return;
+      setReturning(true);
+      setError("");
       try {
         await runOperation({
           mode: "review_mark", scene_id: String(item.id), status: "pending",
@@ -3249,15 +3515,20 @@
         await reloadReview(String(item.id));
       } catch (exc) {
         setError(String(exc && exc.message || exc));
+      } finally {
+        setReturning(false);
       }
     };
 
     // Keep Current: write nothing from the scraper.  Unedited, it just logs a
     // keep pass (optionally organising the scene).  With current-side edits it
-    // queues an apply of those edited values, so the result is exactly what
-    // the reviewer typed/removed/added in the Current column.
+    // applies those edited values in the foreground, so the result is exactly
+    // what the reviewer typed/removed/added in the Current column.
     const keepCurrent = async () => {
-      if (!item) return;
+      if (!item || keeping || actionsLocked || mutationInFlightRef.current) {
+        return;
+      }
+      mutationInFlightRef.current = true;
       setError("");
       try {
         // The scene's organised state has to be known before the pass starts.
@@ -3290,12 +3561,9 @@
           && !sameValue(currentStudioName, studioValue);
         const studioName = studioValue.trim();
         const clearStudio = studioChanged && !studioName;
-        const deleteTagIds = deleteTags.map((tag) => tag.id).filter(Boolean);
-        const deletePerformerIds = deletePerformers
-          .map((person) => person.id).filter(Boolean);
         const hasEdits = Object.keys(editedValues).length > 0
-          || studioChanged || deleteTagIds.length > 0
-          || deletePerformerIds.length > 0 || deleteUrls.length > 0
+          || studioChanged || deleteTags.length > 0
+          || deletePerformers.length > 0 || deleteUrls.length > 0
           || extraTags.length > 0 || extraPerformers.length > 0
           || extraUrls.length > 0;
         let organize = true;
@@ -3320,7 +3588,7 @@
           await mark("applied", { kept: true });
           // Re-read the scene so the Current column shows Stash's state.
           await reloadReview(String(item.id));
-          // Queueing/keeping leaves the scene in the list; move on now.
+          // Keeping leaves the scene in the list; move on now.
           advanceToNextAction();
           return;
         }
@@ -3328,50 +3596,49 @@
         // the merge starts from what the scene already has.
         const fields = Object.keys(editedValues);
         if (studioChanged) fields.push("studio");
-        if (deleteTagIds.length || extraTags.length) fields.push("tags");
-        if (deletePerformerIds.length || extraPerformers.length) {
+        if (deleteTags.length || extraTags.length) fields.push("tags");
+        if (deletePerformers.length || extraPerformers.length) {
           fields.push("performers");
         }
         if (deleteUrls.length || extraUrls.length) fields.push("urls");
-        const label = item.file || item.title || `scene ${item.id}`;
+        // Keep Current writes exactly the current-side result: kept values
+        // minus removals, plus anything typed into the Current column.
+        const finalTags = dedupeNames([
+          ...((sceneNow.tags || [])
+            .filter((tag) => !isReviewedRemoval(tag, deleteTags))
+            .map((tag) => tag.name)),
+          ...extraTags,
+        ]);
+        const finalPerformers = dedupeNames([
+          ...((sceneNow.performers || [])
+            .filter((person) => !isReviewedRemoval(person, deletePerformers))
+            .map((person) => person.name)),
+          ...extraPerformers,
+        ]);
         await runOperation({
-          mode: "queue_enqueue",
-          job: {
-            type: "apply",
-            sceneId: String(item.id),
-            label,
-            scraper: "",
-            payload: {
-              scene_id: String(item.id),
-              scraper: "",
-              preview_rev: String((preview && preview.rev) || ""),
-              fields,
-              organized: organize,
-              keep_as_is: true,
-              add_tags: false,
-              add_performers: false,
-              allow_empty_manual: true,
-              manual_values: editedValues,
-              manual_studio: studioName,
-              clear_studio: clearStudio,
-              delete_tags: deleteTagIds,
-              delete_performers: deletePerformerIds,
-              delete_urls: deleteUrls,
-              extra_tags: extraTags,
-              extra_performers: extraPerformers,
-              extra_urls: extraUrls,
-            },
-          },
+          mode: "apply",
+          scene_id: String(item.id),
+          scraper: "",
+          preview_rev: String((preview && preview.rev) || ""),
+          fields,
+          organized: organize,
+          keep_as_is: true,
+          allow_empty_manual: true,
+          manual_values: editedValues,
+          manual_studio: studioName,
+          clear_studio: clearStudio,
+          performers: finalPerformers,
+          tags: finalTags,
+          delete_urls: deleteUrls,
+          extra_urls: extraUrls,
         });
-        pendingApplyRef.current = String(item.id);
-        pendingApplyActiveRef.current = false;
-        startQueue();
         await refresh();
-        // The queued scene stays in the review list until its job finishes.
+        await reloadReview(String(item.id));
         advanceToNextAction();
       } catch (exc) {
         setError(String(exc && exc.message || exc));
       } finally {
+        mutationInFlightRef.current = false;
         setKeeping(false);
       }
     };
@@ -3405,12 +3672,16 @@
           return;
         }
       }
+      if (resetting) return;
+      setResetting(true);
       setError("");
       try {
         await runOperation({ mode: "reset_all" });
         await refresh();
       } catch (exc) {
         setError(String(exc && exc.message || exc));
+      } finally {
+        setResetting(false);
       }
     };
 
@@ -3445,12 +3716,17 @@
     };
 
     const undoApply = async (sceneId) => {
+      if (undoingId) return;
+      setUndoingId(String(sceneId));
+      setError("");
       try {
         await runOperation({ mode: "undo_apply", scene_id: sceneId });
         focusReviewItem(sceneId, await refresh());
         await reloadReview(String(sceneId));
       } catch (exc) {
         setError(String(exc && exc.message || exc));
+      } finally {
+        setUndoingId("");
       }
     };
 
@@ -3458,7 +3734,8 @@
     // metadata (Useful after a Keep Current pass: the scene keeps its values but
     // can be reviewed/applied again).
     const deleteCurrentScene = async () => {
-      if (!item) return;
+      if (!item || deleting) return;
+      mutationInFlightRef.current = true;
       setDeleting(true);
       setDeletingId(String(item.id));
       setDeleteError("");
@@ -3478,6 +3755,7 @@
       } catch (exc) {
         setDeleteError(String(exc && exc.message || exc));
       } finally {
+        mutationInFlightRef.current = false;
         setDeleting(false);
         setDeletingId("");
       }
@@ -3513,7 +3791,8 @@
     };
 
     const apply = async ({ organizedOnly = false } = {}) => {
-      if (!preview || !item || itemApplied) return;
+      if (!preview || !item || itemApplied || applying || keeping
+          || actionsLocked || mutationInFlightRef.current) return;
       if (!organizedOnly && candidate && candidate.weak && !window.confirm(
         `Weak match: score ${Number(candidate.score || 0).toFixed(3)} is below `
         + `${candidate.required_score || "the"} threshold. Apply anyway?`)) {
@@ -3571,66 +3850,58 @@
       const target = item;
       const targetCandidate = candidate || {};
       const targetPreview = preview;
-      const label = target.file || target.title || `scene ${target.id}`;
+      // Send the exact reviewed result, not include/exclude lists.
+      const finalTags = reviewedTagNames();
+      const finalPerformers = reviewedPerformerNames();
+      mutationInFlightRef.current = true;
+      setApplying(true);
+      setApplyingLabel(organizedOnly ? "Organising…" : "Applying…");
+      setError("");
       try {
+        // Run the apply in the foreground and wait for Stash to finish before
+        // refreshing the queue and moving on to the next item.
         await runOperation({
-          mode: "queue_enqueue",
-          job: {
-            type: "apply",
-            sceneId: String(target.id),
-            label,
-            scraper: targetCandidate.scraper || "",
-            payload: {
-              scene_id: String(target.id),
-              scraper: targetCandidate.scraper || "",
-              title: targetPreview.source_title,
-              url: targetCandidate.source_url || targetPreview.source_url,
-              result_index: targetCandidate.result_index || 0,
-              result_url: targetCandidate.result_url || "",
-              preview_rev: String(
-                (targetPreview && targetPreview.rev) || ""),
-              url_only: Boolean(targetPreview && targetPreview.url_only),
-              generic: Boolean(targetCandidate.generic),
-              fields,
-              organized: organizeAfter,
-              excluded_performers: excludedPerformers,
-              excluded_tags: excludedTags,
-              ignore_existing_urls: Boolean(
-                preview && preview.ignore_existing_urls),
-              filename_only: Boolean(
-                preview && preview.filename_only && !preview.deepened),
-              add_tags: Boolean((rows.find((row) => row.key === "tags") || {}).checked),
-              add_performers: Boolean(
-                (rows.find((row) => row.key === "performers") || {}).checked),
-              delete_tags: deleteTags.map((tag) => tag.id).filter(Boolean),
-              delete_performers: deletePerformers
-                .map((person) => person.id).filter(Boolean),
-              delete_urls: deleteUrls,
-              extra_performers: extraPerformers,
-              extra_tags: extraTags,
-              extra_urls: extraUrls,
-              manual_studio: studioEdited ? studioText.trim() : "",
-              manual_values: manualValues,
-              clear_tags: clearTags,
-              clear_performers: clearPerformers,
-              clear_cover: coverChoice === "none",
-            },
-          },
+          mode: "apply",
+          scene_id: String(target.id),
+          scraper: targetCandidate.scraper || "",
+          title: targetPreview.source_title,
+          url: targetCandidate.source_url || targetPreview.source_url,
+          result_index: targetCandidate.result_index || 0,
+          result_url: targetCandidate.result_url || "",
+          preview_rev: String(
+            (targetPreview && targetPreview.rev) || ""),
+          url_only: Boolean(targetPreview && targetPreview.url_only),
+          generic: Boolean(targetCandidate.generic),
+          fields,
+          organized: organizeAfter,
+          performers: finalPerformers,
+          tags: finalTags,
+          ignore_existing_urls: Boolean(
+            preview && preview.ignore_existing_urls),
+          filename_only: Boolean(
+            preview && preview.filename_only && !preview.deepened),
+          delete_urls: deleteUrls,
+          extra_urls: extraUrls,
+          manual_studio: studioEdited ? studioText.trim() : "",
+          manual_values: manualValues,
+          clear_cover: coverChoice === "none",
         });
-        pendingApplyRef.current = String(target.id);
-        pendingApplyActiveRef.current = false;
-        startQueue();
         await refresh();
-        // The queued scene stays in the review list and is marked done when
-        // its job finishes; move on to the next unactioned item now.
+        await reloadReview(String(target.id));
         advanceToNextAction();
       } catch (exc) {
         setError(String(exc && exc.message || exc));
+      } finally {
+        mutationInFlightRef.current = false;
+        setApplying(false);
+        setApplyingLabel("");
       }
     };
 
     const clearCurrentData = async () => {
-      if (!item) return;
+      if (!item || clearing || actionsLocked || mutationInFlightRef.current) {
+        return;
+      }
       if (!window.confirm(
         "Clear all metadata from this scene?\n\n"
         + "Title, code, details, director, date, studio, performers, tags, "
@@ -3640,6 +3911,7 @@
         + "are kept, and a fresh thumbnail is taken from the video.")) {
         return;
       }
+      mutationInFlightRef.current = true;
       setClearing(true);
       setError("");
       try {
@@ -3649,7 +3921,14 @@
         if (data && data.scene) {
           setCurrent((prev) => (prev ? {
             ...prev,
-            preview: { ...(prev.preview || {}), scene: data.scene },
+            preview: {
+              ...(prev.preview || {}),
+              scene: data.scene,
+              // clear_current returns the item to review, which stamps a new
+              // preview revision. Adopt it so a Keep Current queued from this
+              // pane is not rejected as a stale preview.
+              ...(data.preview_rev ? { rev: data.preview_rev } : {}),
+            },
           } : prev));
           setRows(fieldRows(data.scene, candidate || {}, true,
             Boolean(preview && preview.filename_only && !preview.deepened)));
@@ -3666,6 +3945,7 @@
       } catch (exc) {
         setError(String(exc && exc.message || exc));
       } finally {
+        mutationInFlightRef.current = false;
         setClearing(false);
       }
     };
@@ -3831,6 +4111,17 @@
       if (/ignore/i.test(label)) return COLORS.muted;
       if (/apply/i.test(label)) return COLORS.accent;
       return COLORS.warn;
+    };
+    // Under the filename the queue shows what the scrapers were asked for.
+    // Applied/updated rows are done, so they show the scene title Stash now
+    // has instead of the search that produced it.
+    const queueRowDetail = (row) => {
+      const applied = row.status === "Applied" || row.status === "Kept";
+      return {
+        label: applied ? "Title" : "Search",
+        value: String((applied ? row.sceneTitle : row.searchTerm) || "").trim(),
+        isUrl: !applied && Boolean(row.searchIsUrl),
+      };
     };
     const historyPill = (color) => ({
       display: "inline-block", padding: "1px 8px", borderRadius: "999px",
@@ -4376,13 +4667,23 @@
                   onClick: () => toggleDelete(tag, deleteTags, setDeleteTags),
                 });
               }),
-              currentAddListFor("tags").map((name, i) => h(Pill, {
-                key: `current-add:${name}:${i}`,
-                label: name,
-                kind: "new",
-                detail: "Added on the current side; click to remove",
-                onClick: () => removeCurrentEntry("tags", name),
-              }))),
+              currentAddListFor("tags").map((name, i) => {
+                const check = extraTagChecks[tagCheckKey(name)];
+                const checking = check === undefined || check === null;
+                const exists = Boolean(check && (check.exists || check.id));
+                const canonical = (check && check.matched_name) || name;
+                return h(Pill, {
+                  key: `current-add:${name}:${i}`,
+                  label: canonical,
+                  kind: checking ? "new" : exists ? "match" : "create",
+                  detail: checking
+                    ? "Added on the current side; checking Stash… click to remove"
+                    : exists
+                      ? "Added on the current side — existing tag; click to remove"
+                      : "Added on the current side — new tag will be created; click to remove",
+                  onClick: () => removeCurrentEntry("tags", name),
+                });
+              })),
             removeAllControl(currentTags, deleteTags, setDeleteTags),
             currentAddButton(row, "Add a tag to this scene")));
       }
@@ -4438,6 +4739,10 @@
       if (!exists(manualListFor(key))) {
         setManualListFor(key, [...manualListFor(key), text]);
       }
+      // Tags added on the current side are checked against Stash so their pill
+      // can say MATCH (existing) or will create (new), the same way the
+      // Proposed-side manual additions do.
+      if (key === "tags") checkExtraTag(text);
       markRowChecked(key);
       clearInput("");
     };
@@ -4457,7 +4762,13 @@
     );
     const manualDisplay = (row) => {
       if (MULTI_MANUAL_FIELDS.has(row.key)) {
-        const values = manualListFor(row.key);
+        // Values typed into the Current column's + control belong to the
+        // Current side only; they are still written by apply (they live in the
+        // extra_* list) but must not be echoed back as Proposed pills.
+        const currentAdds = new Set(currentAddListFor(row.key)
+          .map((item) => String(item).toLowerCase()));
+        const values = manualListFor(row.key).filter((entry) =>
+          !currentAdds.has(String(entry).toLowerCase()));
         if (!values.length) return null;
         const removeEntry = (entry) => {
           setManualListFor(row.key,
@@ -4678,17 +4989,27 @@
         .catch((exc) => setError(String(exc && exc.message || exc)));
     };
     const runnerButton = (label, info, lane, pushRight) => {
+      const running = Boolean(info && info.running);
       const busy = Boolean(info && info.busy);
       const stuck = Boolean(info && info.stuck);
-      // Red only when a job has been applying for five minutes or more. An
-      // idle lane (even one whose worker has exited) stays green.
-      const status = stuck ? "STUCK" : busy ? "BUSY" : "IDLE";
-      const color = stuck ? COLORS.error : COLORS.green;
+      // Red only when a job has been applying for five minutes or more. A
+      // runner that has exited is SLEEPING (grey); an alive but empty runner is
+      // IDLE (green).
+      const status = stuck ? "STUCK"
+        : !running ? "SLEEPING"
+          : busy ? "BUSY" : "IDLE";
+      const color = stuck ? COLORS.error
+        : !running ? COLORS.muted
+          : COLORS.green;
       const title = stuck
         ? `${label} job has been running for over 5 minutes — click to restart`
-        : busy
-          ? `${label} queue is busy`
-          : `${label} queue is idle`;
+        : !running
+          ? `${label} runner is sleeping`
+            + (busy ? " with queued work — it will be restarted automatically"
+              : "")
+          : busy
+            ? `${label} queue is busy`
+            : `${label} queue is idle`;
       return h("button", {
         type: "button",
         style: {
@@ -4723,8 +5044,9 @@
           error && h("div", { style: { ...S.error, marginTop: "6px" } }, error)),
         h("button", {
           type: "button", style: dangerButton,
+          disabled: resetting,
           onClick: resetAll,
-        }, "Reset all")),
+        }, resetting ? "Resetting…" : "Reset all")),
 
       h("div", {
         style: {
@@ -4983,6 +5305,7 @@
                           h(CandidateButton, {
                             key: `${cand.scraper}-${i}`,
                             candidate: cand,
+                            preview,
                             imageSrc: cachedCandidateImages[
                               candidateImageKey(item && item.id, cand)],
                             active: i === selected,
@@ -5209,7 +5532,7 @@
                                 }, "Open external site")),
                               h(Thumb, {
                                 src: candidateImage,
-                                label: `Scraper: ${candidate.scraper}`,
+                                label: `Scraper: ${scraperLabel(candidate, preview)}`,
                                 selected: coverChoice === "scraper",
                                 onClick: actionsLocked
                                   ? undefined : () => setCoverChoice("scraper"),
@@ -5302,7 +5625,7 @@
                                 disabled: actionsLocked,
                                 title: "Put this scene back into the pending review list",
                                 onClick: returnToReview,
-                              }, "Return to review"),
+                              }, returning ? "Returning…" : "Return to review"),
                               h("button", {
                                 type: "button",
                                 style: blueTextButton(!(actionsLocked || keeping
@@ -5317,7 +5640,7 @@
                                 type: "button",
                                 style: blueTextButton(!(actionsLocked || keeping)),
                                 disabled: actionsLocked || keeping,
-                                onClick: ignoreItem }, "Ignore"),
+                                onClick: ignoreItem }, ignoring ? "Ignoring…" : "Ignore"),
                               h("button", {
                                 type: "button",
                                 style: darkBlueButton(!(actionsLocked || keeping
@@ -5336,7 +5659,8 @@
                                   : "Next Scrape Phase"),
                               h("button", { type: "button", style:
                                 alreadyApplied ? greenButton(!actionsLocked)
-                                  : keeping || currentJob || currentDeepenJob || itemApplied
+                                  : keeping || applying || currentJob
+                                    || currentDeepenJob || itemApplied
                                     ? S.button
                                     : !hasReviewChanges && !canMarkOrganized
                                       ? (canAdvance
@@ -5344,7 +5668,7 @@
                                           : { ...S.button, cursor: "not-allowed" })
                                       : S.primary,
                                 disabled: alreadyApplied ? actionsLocked
-                                  : keeping || Boolean(currentJob)
+                                  : keeping || applying || Boolean(currentJob)
                                     || Boolean(currentDeepenJob) || itemApplied
                                     || (!hasReviewChanges && !canMarkOrganized
                                       && !canAdvance),
@@ -5355,17 +5679,21 @@
                               },
                                 currentJob
                                   ? (currentJob.status === "applying"
-                                      ? "Applying" : "Queued")
+                                      ? "Applying…" : "Queued")
+                                  : applying
+                                    ? (applyingLabel || "Applying…")
                                   : currentDeepenJob
                                     ? (currentDeepenJob.status === "applying"
                                         ? "Scraping…" : "Scrape queued")
-                                  : alreadyApplied ? "Return to review"
+                                  : alreadyApplied
+                                    ? (returning ? "Returning…" : "Return to review")
                                   : canMarkOrganized ? "MARK ORGANISED"
                                   : !hasReviewChanges
                                     ? (isLastItem ? "Previous" : "Next")
                                   : "Apply Proposed"))))),
                         h("div", { style: { gridColumn: "1 / -1" } },
-                          historyBlock))
+                          historyBlock,
+                          applyHistoryBlock))
                   : h("div", { style: S.muted }, "Loading preview…")))),
       deleteOpen && h("div", {
         style: S.overlay,
@@ -5540,25 +5868,55 @@
             h("th", { style: { ...historyHead, width: "150px",
               textAlign: "right" } }, ""))),
           h("tbody", null,
-            filteredHistory.map((row) => h("tr", { key: row.key },
+            filteredHistory.map((row) => {
+              const detail = queueRowDetail(row);
+              return h("tr", { key: row.key },
               h("td", { style: historyCell },
                 h("span", {
                   style: historyPill(historyActionColor(row.action)),
                 }, row.action)),
               h("td", {
-                style: { ...historyCell, overflow: "hidden",
-                  textOverflow: "ellipsis", whiteSpace: "nowrap" },
-                title: row.filename,
-              }, row.filename),
+                style: { ...historyCell, overflow: "hidden" },
+              },
+                h("div", {
+                  title: row.filename,
+                  style: { overflow: "hidden", textOverflow: "ellipsis",
+                    whiteSpace: "nowrap" },
+                }, row.filename),
+                detail.value && h("div", {
+                  title: `${detail.label}: ${detail.value}`,
+                  style: { marginTop: "2px", fontSize: "11px",
+                    color: COLORS.muted, overflow: "hidden",
+                    textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                }, `${detail.label}: `,
+                  detail.isUrl
+                    ? h("a", {
+                        href: detail.value, target: "_blank",
+                        rel: "noopener noreferrer",
+                        style: { color: COLORS.accent },
+                      }, detail.value)
+                    : detail.value)),
               h("td", { style: historyCell },
                 h("span", {
+                  title: row.error
+                    || (row.warnings && row.warnings.length
+                      ? row.warnings.join("\n") : ""),
                   style: historyPill(historyStatusColor(row.status)),
                 }, row.status),
                 row.warnings && row.warnings.length > 0 && h("span", {
                   title: row.warnings.join("\n"),
                   style: { marginLeft: "6px", color: COLORS.warn,
                     cursor: "help", fontWeight: 700 },
-                }, "⚠")),
+                }, "⚠"),
+                row.error && h("div", {
+                  title: row.error,
+                  style: {
+                    color: COLORS.error, fontSize: "11px", lineHeight: "1.3",
+                    marginTop: "2px", cursor: "help",
+                    overflow: "hidden", textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  },
+                }, row.error)),
               h("td", {
                 style: { ...historyCell, textAlign: "right",
                   whiteSpace: "nowrap" },
@@ -5566,13 +5924,14 @@
                 (row.status === "Applied" || row.status === "Kept")
                   && h("button", {
                   type: "button",
+                  disabled: Boolean(undoingId),
                   style: { ...historyTextButton(COLORS.error),
                     marginRight: "8px" },
                   title: row.status === "Kept"
                     ? "Undo this Keep Current pass and return the scene to review"
                     : "Restore the metadata from before the last apply",
                   onClick: () => undoApply(row.sceneId),
-                }, "Undo"),
+                }, undoingId === String(row.sceneId) ? "Undoing…" : "Undo"),
                 row.job && row.job.status === "error" && h("a", {
                   href: "#",
                   onClick: async (e) => {
@@ -5596,7 +5955,8 @@
                     type: "button",
                     style: historyTextButton(COLORS.green),
                     onClick: () => goToHistoryItem(row),
-                  }, "Go To Item")))))),
+                  }, "Go To Item")));
+            }))),
       ),
       view === "review" && h("section", { style: card },
         h("div", { style: { fontWeight: 700, marginBottom: "10px" } }, "Scan folder"),

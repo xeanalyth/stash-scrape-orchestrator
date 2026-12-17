@@ -100,7 +100,7 @@ flaresolverr_url = "http://flaresolverr:8191/v1"
 # Behaviour copied from getdown's Stash finalizer.
 banned_studios = ["GET FULL VIDEO"]
 studio_aliases = ["James Deen Official=James Deen", "Pornpros=Porn Pros"]
-denied_tags = ["hd", "hardcore", "sex", "porn", "xxx", "video", "adult", "streaming free in HD on iPornTV"]
+denied_tags = ["hd", "sex", "porn", "xxx", "video", "adult", "streaming free in HD on iPornTV"]
 allowed_short_tags = ["dp"]
 allowed_name_derived_tags = ["Kink"]
 max_tag_words = 4

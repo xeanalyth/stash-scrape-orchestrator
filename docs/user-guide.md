@@ -118,12 +118,14 @@ The top row is the tab bar:
 - **Review**
 - **Scraper Phases**
 - **Settings**
-- **Apply Queue · IDLE/BUSY/STUCK** and **Scrape Queue · IDLE/BUSY/STUCK**
-  at the right.
+- **Apply Queue · IDLE/BUSY/SLEEPING/STUCK** and
+  **Scrape Queue · IDLE/BUSY/SLEEPING/STUCK** at the right.
 
-The queue buttons stay green unless a job has been applying for more than five
-minutes; an idle lane is never red. Click a red (**STUCK**) button to restart
-that lane.
+The queue buttons are green for a running runner and grey (**SLEEPING**) once it
+has exited. A runner with nothing to do waits up to two minutes, then stops;
+the plugin starts it again automatically when new work is queued. Only a job
+that has been applying for more than five minutes turns a button red
+(**STUCK**). Click a red button to restart that lane.
 
 **Reset all** sits in the page header. It wipes the review list, completed
 items, the queue, applied/ignored/deleted history, overrides and the image
@@ -147,6 +149,8 @@ queue rows. It has one stable row per scene:
 - **Status** — `pending`, `Applying`, `Applied`, `Kept`, `Failed`, `Ignored`,
   `Deleted`, `Deleting`, `ready`, or progress inside a scrape phase
   (`Scrape 1/4 Item 3/7`, then `Sorting 3/7` while candidates are annotated).
+  A failed row also shows the recorded error under the status pill; hover it
+  for the full message.
 - Actions on the right — **Undo** for an applied or kept pass, **Re-review**
   for a kept pass, **Retry** after a failed job, **Go to item** to jump to the
   review entry.
@@ -242,7 +246,10 @@ Every current value is editable, and edits belong to **Keep Current**:
   for removal. Tags and performers also have a **Remove all** / **Keep all**
   control that marks the whole current list at once.
 - Empty rows offer **+** to add a performer, tag or URL. Typed tags are checked
-  against Stash; performers and tags show a `will create`/**NEW** state.
+  against Stash and show **MATCH** for an existing tag or `will create` for a
+  new one; performers show a **NEW** state. Additions made here stay in the
+  Current column and are never echoed on the Proposed side, but they are still
+  written to the scene when you apply.
 
 Pills on the Proposed side toggle inclusion: matched values are removed from
 the result, new values are excluded, and current-only values disappear from the
@@ -272,32 +279,36 @@ From left to right:
 - **Keep Current** — keep the scene's own values instead of a scraper result.
 - **Ignore** — mark the item done without changing Stash.
 - **Next Scrape Phase (n/m)** — queue the next scrape phase.
-- **Apply Proposed** — queue the current selection. It becomes **Queued** or
-  **Applying** while the job is in flight.
+- **Apply Proposed** — apply the current selection in the foreground. The
+  button changes to **Applying…** (or **Organising…**) while the request runs
+  and the page waits for the result before refreshing and moving on.
 
 `MARK ORGANISED` appears when there is nothing to apply but the scene is not
-organised; it queues an organisation-only pass. `Return to review` appears on
-applied/ignored items and puts them back in the pending list.
+organised; it runs an organisation-only pass in the foreground. `Return to
+review` appears on applied/ignored items and puts them back in the pending
+list.
 
 ### Apply Proposed
 
-Pressing it queues an apply in the apply lane and moves you to the next item.
-The queued scene stays in the review list and is marked `DONE · APPLIED` when
-the job finishes. The button for that scene is disabled while it waits.
+Pressing it runs the apply immediately and waits for Stash to finish before
+refreshing the queue and moving to the next item. The button is disabled and
+shows progress while the request runs. The scene stays in the review list and
+is marked `DONE · APPLIED` when it succeeds; a failure is shown inline and in
+the scene's Apply history.
 
 A weak candidate asks for confirmation first, showing the score and the
-required threshold. Every queued apply carries the review snapshot revision:
-if a new scan or scrape phase replaces that snapshot before the job runs, the
+required threshold. Every apply carries the review snapshot revision: if a new
+scan or scrape phase replaces that snapshot before the apply is sent, the
 apply is rejected before any write and the scene must be reviewed again.
 
 ### Keep Current
 
 - **With no edits**, it logs a keep pass and writes nothing (apart from
   organising, if you accepted the prompt). It can be undone and re-reviewed.
-- **With edits**, it queues an apply of exactly the values you left in the
-  Current column: edited scalars go as manual values, cleared fields stay
-  cleared, the studio is created/kept/cleared, and additions/removals use the
-  extra/delete lists. No scraper is involved, so nothing from the Proposed
+- **With edits**, it applies exactly the values you left in the Current
+  column in the foreground: edited scalars go as manual values, cleared fields
+  stay cleared, the studio is created/kept/cleared, and additions/removals use
+  the extra/delete lists. No scraper is involved, so nothing from the Proposed
   column is written.
 
 For an unorganised scene it asks whether the pass should organise it. OK keeps
@@ -369,7 +380,10 @@ The new results load when you navigate back to the item.
 ## 8. Undo, re-review and retry
 
 Every apply and keep pass is appended to `apply-history.jsonl` with a before
-snapshot; deletes are logged there as well.
+snapshot; deletes are logged there as well. Failed applies and updates are
+recorded too, marked `failed` with the error message, and appear in the
+**Apply history** section at the bottom of the review pane and the single-scene
+**Scrape preview** modal. Undo ignores failed entries.
 
 - **Undo** restores the before snapshot: title, code, details, date, organised
   flag, URLs, studio, performers and tags. The scene returns to review.
@@ -448,8 +462,14 @@ There are two independent lanes:
 | apply | writes scene metadata | `queue-worker.lock`, `queue-worker.log` | `queue.pid` |
 | scrape | scans and scrape phases (digs) | `queue-scraper.lock`, `queue-scraper.log` | `queue.scrape_pid` |
 
-Only one worker runs per lane, so a long scrape does not block applies and
-vice versa. A queued **scan** is claimed before queued digs.
+The queue is used for scrape work (scans and scrape phases). Apply, clear,
+delete, edit, undo and other metadata actions run in the foreground when you
+click their button and wait for the result. The apply lane/worker remains in
+the backend for now while the scrape-only queue is being tested. Only one
+worker runs per lane. A queued **scan** is claimed before queued digs. Worker output is
+also replayed into Stash's own log on the next plugin call (the review page's
+status poll), so `docker logs` shows apply and scrape progress alongside the
+rest of Stash; the lane log files keep the full history.
 
 **First Scrape wins**: while the initial scan is alive, both workers wait
 (holding their locks) so no apply or dig can jump ahead of a scene's first
@@ -457,9 +477,12 @@ scrape. Once the scan finishes, the queue proceeds normally.
 
 The **Apply Queue** and **Scrape Queue** buttons show the lane state:
 
-- **IDLE** — no job is running. Stays green even if the worker process has
-  exited.
+- **IDLE** — the runner is alive with no job in flight.
 - **BUSY** — a job is queued or running.
+- **SLEEPING** (grey) — the runner process has exited. It waits up to two
+  minutes with an empty queue, then shuts down. The plugin restarts it
+  automatically as soon as a job is queued, so this usually only appears while
+  the lane is truly empty.
 - **STUCK** (red) — the current job has been applying for over five minutes.
   Click a red button to restart that lane. An interrupted apply is marked
   `error` and is never silently re-run.
@@ -480,10 +503,10 @@ records it as interrupted.
 | Candidate marked **WEAK** | Verify it by hand, or untick the fields you do not trust before applying. Applying asks for confirmation. |
 | Scene never gets a preview | The scan may still be running. Use **Check again**, or check `scan-state.json` / the plugin log. A scene with no title or URL cannot be scraped. |
 | A scraper result is missing | Jellyfin/local URLs are ignored as sources. A URL-only scraper is not used for a title search. Try a source URL or a title search instead. |
-| Apply failed | Open Current Queue and press **Retry**, or **Go to item** to review again. Read the job error for the cause. |
-| "This apply was queued from an older review snapshot…" | A scan or scrape phase replaced the results after the apply was queued. Review the scene and apply again. |
+| Apply failed | Read the error shown in the review pane or the scene's Apply history, fix the cause, then apply again. |
+| "This apply was queued from an older review snapshot…" | A scan or scrape phase replaced the results before the apply was sent. Review the scene and apply again. |
 | Thumbnail stays "waiting" | Stash runs screenshot generation as a background job, sometimes behind a long job. The UI polls; clicking **Check thumbnail status** resumes polling. It backs off to every 15 seconds for up to about two hours. |
-| Apply Queue or Scrape Queue is red | Click it to restart that lane. A stuck apply is marked failed rather than re-run. |
+| Scrape Queue is red | Click it to restart that lane. An interrupted job is marked failed rather than re-run. |
 | Scan appears stuck after a plugin reload | `scan_status` notices the dead PID and marks the scan stopped, so **Start scan** works again. If not, press **Stop**. |
 | Everything is gone after a config change | **Reset all** clears the review on purpose. State files are backed up as `*.before-reset`. |
 | UI looks stale after an update | Hard-refresh the browser (`Ctrl+Shift+R`); the JavaScript bundle is cached. |
